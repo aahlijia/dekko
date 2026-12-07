@@ -6763,6 +6763,43 @@ def test_rust_std_only_names_a_typed_receiver_still_resolves(
     assert "crates/tree/src/tree_map.rs::TreeMap.contains_key" in resolved
 
 
+def test_rust_try_into_on_untyped_value_is_external(tmp_path: Path) -> None:
+    # The repo's one `try_into` comes from `impl TryInto<..> for Tag`;
+    # a byte slice's `try_into()` is std's.
+    graph = _rust_graph(
+        tmp_path,
+        {
+            "crates/tree/src/tag.rs": (
+                "pub struct Tag;\n"
+                "impl TryInto<u8> for Tag {\n"
+                "    type Error = ();\n"
+                "    fn try_into(self) -> Result<u8, ()> { Ok(0) }\n}\n"
+            ),
+            "crates/tree/src/bytes.rs": (
+                "pub fn head(b: &[u8]) -> [u8; 4] {\n"
+                "    let s = &b[0..4];\n"
+                "    s.try_into().unwrap()\n}\n"
+            ),
+        },
+    )
+    resolved = graph.calls_out.get("crates/tree/src/bytes.rs::head", [])
+    assert "crates/tree/src/tag.rs::Tag.try_into" not in resolved
+    assert any(e.callee == "s.try_into" for e in graph.external)
+
+
+def test_python_try_into_is_not_guarded(tmp_path: Path) -> None:
+    graph = _rust_graph(
+        tmp_path,
+        {
+            "conv.py": (
+                "class Conv:\n    def try_into(self):\n        return 1\n"
+            ),
+            "use.py": "def run():\n    x = make()\n    return x.try_into()\n",
+        },
+    )
+    assert graph.calls_out.get("use.py::run", []) == ["conv.py::Conv.try_into"]
+
+
 # More checks on the declared-type receiver rule.
 
 

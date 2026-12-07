@@ -6294,6 +6294,9 @@ _RUST_STD_METHOD_NAMES = frozenset(
 # - ``saturating_add`` (settings_ui's ``NumberFieldType``, a trait the
 #   integer types implement): integer arithmetic; its one right call is
 #   in the same file.
+# - ``try_into`` (gpui's ``ElementId``, through ``impl
+#   TryInto<SharedString>``): std's ``TryInto`` on byte slices,
+#   integers, struct literals and generic ``C: TryInto<X>`` values.
 #
 # ``abs``, ``len_utf16``, ``signum`` and ``pow`` stay out: their lone
 # owners (gpui's ``Pixels``, ``ChunkSlice``) have real callers through
@@ -6301,7 +6304,7 @@ _RUST_STD_METHOD_NAMES = frozenset(
 _RUST_STD_ONLY_METHOD_NAMES = frozenset(
     {
         "get_mut", "contains_key", "to_path_buf", "len_utf8",
-        "random_range", "random_bool", "saturating_add",
+        "random_range", "random_bool", "saturating_add", "try_into",
     }
 )  # fmt: skip
 

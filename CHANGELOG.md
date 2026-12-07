@@ -181,6 +181,11 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   is a literal, an `as` cast to a number type, or arithmetic that
   visibly yields one. A repo trait implemented for a number type still
   takes the call.
+- **Rust `try_into()` on an untyped value is std's.** With no type for
+  the receiver, `bytes[0..4].try_into()`, `n.try_into()` and
+  `StaticColorScaleSet { .. }.try_into()` no longer land on the repo's
+  one `try_into` (gpui's `ElementId`, on zed); they are external. A
+  receiver typed as the repo type still reaches its method.
 
 ### Changed
 - **Bare names in docs link only on evidence.** A name in inline code
