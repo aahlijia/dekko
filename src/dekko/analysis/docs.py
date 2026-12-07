@@ -5,7 +5,9 @@ them for ``query docs``/``query refs``, ``docs --stale`` for rot, and
 ``contextpack``/``workset``/``query symbol`` for their ``docs:`` lines.
 """
 
+import difflib
 import json
+import posixpath
 import re
 import sys
 from dataclasses import dataclass
@@ -34,6 +36,15 @@ _CHANGELOG_RE = re.compile(
     r"^(changelog|changes|release[-_ ]?notes|releases?|history|news)\b",
     re.IGNORECASE,
 )
+
+# A heading's leading emoji and punctuation, which nobody types.
+_LEADING_MARKS = re.compile(r"^[\W_]+")
+# Headings a missed ``#heading`` lists before pointing at ``outline``.
+_HINT_HEADINGS = 8
+# The read commands' exit codes for a doc target that names no doc or
+# several.
+EXIT_NOT_FOUND = 3
+EXIT_AMBIGUOUS = 4
 
 NO_DOC_INDEX = (
     "dekko: this map predates the doc index; run `dekko map` to index "
@@ -168,6 +179,54 @@ def match_doc(index: MapIndex, doc: str) -> list[str]:
     return [p for p in known if p.endswith("/" + doc)]
 
 
+def locate_doc(index: MapIndex, doc: str) -> tuple[str | None, int]:
+    """Resolve a doc target to one indexed doc, reporting a miss.
+
+    Returns:
+        ``(path, 0)`` on a unique match, else ``(None, EXIT_NOT_FOUND)``
+        with the closest doc paths named, or ``(None, EXIT_AMBIGUOUS)``
+        with the candidates.
+    """
+    matches = match_doc(index, doc)
+    if len(matches) == 1:
+        return matches[0], 0
+    if matches:
+        print(f"dekko: '{doc}' is ambiguous; candidates:", file=sys.stderr)
+        for path in matches:
+            print(f"  {path}", file=sys.stderr)
+        return None, EXIT_AMBIGUOUS
+    print(f"dekko: '{doc}' is not an indexed doc", file=sys.stderr)
+    close = docs_named(index, doc) or difflib.get_close_matches(
+        doc, doc_paths(index), n=3
+    )
+    if close:
+        print(f"  did you mean: {', '.join(close)}", file=sys.stderr)
+    return None, EXIT_NOT_FOUND
+
+
+def docs_named(index: MapIndex, stem: str) -> list[str]:
+    """Indexed docs whose file name, extension dropped, is ``stem``."""
+    return [
+        p
+        for p in doc_paths(index)
+        if posixpath.splitext(posixpath.basename(p))[0] == stem
+    ][:3]
+
+
+def heading_hint(index: MapIndex, doc: str, heading: str) -> None:
+    """Report a ``#heading`` that names no section, with what does."""
+    print(f"dekko: no section '{heading}' in {doc}", file=sys.stderr)
+    names = [
+        s.heading for s in index.doc_sections if s.path == doc and s.level
+    ]
+    if names:
+        shown = ", ".join(names[:_HINT_HEADINGS])
+        more = len(names) - _HINT_HEADINGS
+        if more > 0:
+            shown += f", +{more} more (dekko outline {doc})"
+        print(f"  headings: {shown}", file=sys.stderr)
+
+
 def slug(heading: str) -> str:
     """GitHub's anchor for a heading: lowercase, dashes for spaces."""
     return doc_edges.slug(heading)
@@ -177,7 +236,8 @@ def sections_of(index: MapIndex, doc: str, heading: str | None) -> list[int]:
     """Section indexes of ``doc``, or of its sections named ``heading``.
 
     ``heading`` matches the heading text case-insensitively, or its
-    GitHub-style slug.
+    GitHub-style slug, or the text after a leading emoji or symbol
+    (``license`` finds ``📜 License``), which a reader drops when typing.
     """
     wanted = heading.lower() if heading else None
     return [
@@ -188,6 +248,7 @@ def sections_of(index: MapIndex, doc: str, heading: str | None) -> list[int]:
             wanted is None
             or s.heading.lower() == wanted
             or slug(s.heading) == wanted
+            or _LEADING_MARKS.sub("", s.heading).lower() == wanted
         )
     ]
 

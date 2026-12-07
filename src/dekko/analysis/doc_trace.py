@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from dekko.analysis import docs as docs_mod
 from dekko.analysis.doc_graph import DocGraph
 from dekko.core.doc_edges import EXTRACTED, DocEdge
+from dekko.core.walker import DOC_EXTENSIONS
 from dekko.render.mapfile import MapIndex
 
 EXIT_OK = 0
@@ -55,16 +56,16 @@ def run(
         ``0`` path found, ``1`` none, ``2`` one end is not a doc, ``3``
         an end names no doc, ``4`` an end names several.
     """
-    if not (names_a_doc(index, frm) and names_a_doc(index, to)):
+    if not all(names_a_doc(index, t) or _doc_shaped(t) for t in (frm, to)):
         print(
             "dekko: trace: both ends must be docs or both symbols",
             file=sys.stderr,
         )
         return EXIT_USAGE
-    start, code = _endpoint(index, frm)
+    start, code = docs_mod.locate_doc(index, frm)
     if start is None:
         return code
-    goal, code = _endpoint(index, to)
+    goal, code = docs_mod.locate_doc(index, to)
     if goal is None:
         return code
     graph = DocGraph.from_index(index, tests=True)
@@ -79,21 +80,26 @@ def run(
         print(json.dumps(doc, indent=2))
         return EXIT_OK if paths else EXIT_NO_PATH
     if not paths:
-        print(f"no link path from {start} to {goal}", file=sys.stderr)
+        why = _why_none(graph, start, goal)
+        print(f"no link path from {start} to {goal}{why}", file=sys.stderr)
         return EXIT_NO_PATH
     for path in hops:
         print(" -> ".join(_hop_text(h) for h in path))
     return EXIT_OK
 
 
-def _endpoint(index: MapIndex, target: str) -> tuple[str | None, int]:
-    found = docs_mod.match_doc(index, target.removeprefix("./"))
-    if len(found) == 1:
-        return found[0], EXIT_OK
-    print(f"dekko: '{target}' is ambiguous; candidates:", file=sys.stderr)
-    for p in found:
-        print(f"  {p}", file=sys.stderr)
-    return None, EXIT_AMBIGUOUS
+def _doc_shaped(target: str) -> bool:
+    """Whether ``target`` is written as a doc path, indexed or not."""
+    return target.lower().endswith(DOC_EXTENSIONS)
+
+
+def _why_none(graph: DocGraph, start: str, goal: str) -> str:
+    """The plain reason there is no path, when one end explains it."""
+    if not graph.targets_of(start):
+        return f" ({start} links to no other doc)"
+    if not graph.sources_of(goal):
+        return f" (no doc links to {goal})"
+    return ""
 
 
 def _shortest(
@@ -115,7 +121,9 @@ def _shortest(
                 frontier.append(nxt)
             if depth[nxt] == depth[node] + 1:
                 preds.setdefault(nxt, []).append(node)
-    if goal not in depth or start == goal:
+    if start == goal:
+        return [[start]]
+    if goal not in depth:
         return []
     return _unwind(preds, start, goal, max_paths)
 

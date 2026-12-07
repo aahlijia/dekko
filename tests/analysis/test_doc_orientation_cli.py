@@ -556,3 +556,70 @@ def test_a_test_doc_left_out_with_tests_is_not_told_to_pass_tests(
 
     assert "pass --tests" not in out
     assert "table of contents" in out
+
+
+# --- doc targets ----------------------------------------------------------
+
+
+def test_query_docs_on_a_heading_lists_what_links_to_it(
+    vault: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, _ = _run(
+        capsys,
+        "query",
+        "docs",
+        "Projects/Alpha.md#goals",
+        "--root",
+        str(vault),
+    )
+
+    assert code == 0
+    assert out.splitlines()[:2] == [
+        "Beta.md:1  Beta  → #goals",
+        "Home.md:1  Home  → #Goals",
+    ]
+
+
+def test_query_docs_on_a_missing_heading_lists_the_headings(
+    vault: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, err = _run(
+        capsys, "query", "docs", "Projects/Alpha.md#Nope", "--root", str(vault)
+    )
+
+    assert code == 3
+    assert "no section 'Nope' in Projects/Alpha.md" in err
+    assert "  headings: Alpha, Goals" in err
+
+
+def test_trace_from_a_doc_to_itself_is_one_hop(
+    vault: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, _ = _run(
+        capsys, "trace", "Home.md", "Home.md", "--root", str(vault)
+    )
+
+    assert code == 0
+    assert out.strip() == "Home.md"
+
+
+def test_trace_to_a_doc_that_is_not_indexed_says_so(
+    vault: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, err = _run(
+        capsys, "trace", "Home.md", "nope.md", "--root", str(vault)
+    )
+
+    assert code == 3
+    assert "'nope.md' is not an indexed doc" in err
+
+
+def test_trace_from_a_doc_with_no_links_says_why(
+    vault: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, err = _run(
+        capsys, "trace", "diagram.md", "Home.md", "--root", str(vault)
+    )
+
+    assert code == 1
+    assert "(diagram.md links to no other doc)" in err

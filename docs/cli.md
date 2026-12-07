@@ -2066,10 +2066,18 @@ dekko's own `.dekko/` pages are skipped.
 ```sh
 dekko query docs MapIndex            # which sections name this symbol
 dekko query docs src/app/walker.py   # ...this file, or anything defined in it
+dekko query docs src/app/            # ...any file under this folder
+dekko query docs docs/guide.md#setup # the sections of other docs that link to this heading
 dekko query refs README.md           # every code reference in a doc, by section
 dekko query refs README.md#install   # ...one section, by heading text or GitHub anchor
 dekko docs --stale                   # references that point at nothing now
 ```
+
+A `#heading` matches the heading text, its GitHub anchor, or the text
+after a leading emoji or symbol, so `#license` finds `📜 License`. A
+heading that matches nothing lists the doc's headings. A name with no
+extension that matches no symbol but is a doc's file name
+(`query docs CONTRIBUTING`) points at that doc.
 
 Every match has a tier:
 
@@ -2247,7 +2255,10 @@ top-level heading first, then as many of the next level as fit, so you
 keep the shape of a long doc. `summary`
 shows its docs section on its own when docs outnumber code files.
 `trace` prints each doc with the heading the link arrived at and the
-line that links onward. A broken link from a doc in a `test/`,
+line that links onward; `trace A A` prints the one doc. When there is
+no path and one end explains it, the reply says so: `(A links to no
+other doc)` or `(no doc links to B)`. An end written as a doc path
+that isn't indexed exits 3 with the closest doc names. A broken link from a doc in a `test/`,
 `tests/` or `__tests__/` folder is never reported, since test fixtures
 break links on purpose. Spec and test-plan folders (`specs/`,
 `docs/testing/`) are ordinary docs. Docs in test folders also stay

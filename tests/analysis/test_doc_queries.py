@@ -756,3 +756,55 @@ def test_stale_without_a_map_cannot_tell(
     )
 
     assert code == 2
+
+
+# --- doc targets ------------------------------------------------------------
+
+
+def test_refs_find_a_heading_by_its_text_after_an_emoji(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repo / "NOTES.md").write_text(
+        "# Notes\n\n## 📜 License\n\nSee `scan_tree`.\n"
+    )
+    assert cli.main(["map", str(repo), "--quiet"]) == 0
+
+    code, out, _ = _run(
+        capsys, "query", "refs", "NOTES.md#license", "--root", str(repo)
+    )
+
+    assert code == 0
+    assert "scan_tree" in out
+
+
+def test_refs_of_a_missing_heading_list_the_headings(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, err = _run(
+        capsys, "query", "refs", "README.md#nope", "--root", str(repo)
+    )
+
+    assert code == 3
+    assert "  headings: App, Layout" in err
+
+
+def test_docs_on_a_doc_name_without_its_extension_points_at_the_doc(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, err = _run(
+        capsys, "query", "docs", "CHANGELOG", "--root", str(repo)
+    )
+
+    assert code == 3
+    assert "  a doc has that name: CHANGELOG.md" in err
+
+
+def test_docs_on_a_folder_list_what_names_its_files(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, _ = _run(
+        capsys, "query", "docs", "src/app", "--root", str(repo)
+    )
+
+    assert code == 0
+    assert "README.md:5  Layout" in out

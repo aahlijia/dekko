@@ -28,6 +28,14 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   nothing is named, and an unreadable line exits 2. New `.dekko/`
   folders let git track the file; in an existing one run
   `git add -f .dekko/.staleignore` once.
+- **`query docs` takes a heading or a folder.** `query docs
+  guide.md#setup` lists the sections of other docs whose links land on
+  that heading, and `query docs src/app/` lists the sections naming any
+  file under that folder. A `#heading` (here and in `query refs`) also
+  matches the text after a leading emoji, so `#license` finds
+  `📜 License`, and a heading that matches nothing lists the doc's
+  headings. `query docs CONTRIBUTING`, when no symbol has that name,
+  points at `CONTRIBUTING.md`.
 
 ### Fixed
 - **`map --output DIR` writes only to `DIR`.** It used to create the
@@ -280,6 +288,14 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   constructor when another candidate exists; the call is ambiguous
   among its candidates instead. With no other candidate the pick
   stands.
+- **`trace` between docs answers more cases.** An end written as a doc
+  path that isn't indexed now says `is not an indexed doc` with the
+  closest names (exit 3) instead of a usage error, `trace A A` prints
+  the one doc instead of `no link path`, and `no link path` says why
+  when one end has no links out or none in.
+- **`query docs <folder>` no longer says the folder holds no mapped
+  files** when it does, and `query docs README.md#heading` no longer
+  looks the whole string up as a symbol.
 
 ### Changed
 - **A clean `docs --stale` run says so.** It prints `dekko: no stale
