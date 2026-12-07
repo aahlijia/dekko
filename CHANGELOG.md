@@ -159,6 +159,12 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   Ctx = { cache: FileStateCache }` are now recorded like an
   interface's, so `ctx.cache.get(..)` reaches `FileStateCache.get`
   instead of staying ambiguous among every `get`.
+- **A typed Rust receiver no longer reaches into a crate its own crate
+  can't use.** `self.sender.as_ref().unwrap()` on an `Option` field no
+  longer lands on another crate's `enum Option`, and a `dyn Trait` call
+  no longer dispatches to an implementor in a crate the caller doesn't
+  depend on. Such a call is external, or keeps only the candidates its
+  crate can reach.
 
 ### Changed
 - **Bare names in docs link only on evidence.** A name in inline code

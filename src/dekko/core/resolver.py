@@ -9508,12 +9508,21 @@ def _walk_typed_verdict(
     names only them. None anywhere
     means the method isn't in the repo: external, unless the type could
     still reach one the walk can't see (the ladder decides then).
+    In Rust, a member in a crate the caller's crate can't reach is
+    dropped first (``_rust_crate_unreachable``), as for a ladder pick.
     """
     members = _walk_find_members(
         walk, call.name, ctx, implementors=not walk.type_name
     )
     if members is None:
         return None, candidates, same_file
+    if call.path.endswith(".rs"):
+        # A value can only exist in a crate that reaches its type's.
+        members = [
+            m
+            for m in members
+            if not _rust_crate_unreachable(call, m, ctx.index)
+        ]
     if len(members) == 1:
         return members[0], candidates, same_file
     if members:
