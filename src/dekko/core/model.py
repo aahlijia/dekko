@@ -236,11 +236,11 @@ class RawCall:
             ``type:<Type>``, or ``?`` for anything an expression's text
             can't tell). A plain name or ``this.x`` takes the kind its
             declared type implies: ``String s`` is ``string``, ``File
-            f`` is ``type:File``. Set only
-            for a Java construction with at least one argument that
-            isn't ``?``; ``None`` otherwise. Read by
-            ``resolver._pick_constructor`` to rule out an overload
-            whose parameter a literal can't be.
+            f`` is ``type:File``. Set only for a Java construction or
+            method call with at least one argument that isn't ``?``;
+            ``None`` otherwise. Read by ``resolver._pick_constructor``
+            and ``resolver._java_overloads_by_count`` to rule out an
+            overload whose parameter a literal can't be.
         bound: What the callee text's first segment is lexically bound
             to (the receiver's head for ``x.m()``, the name itself for
             a bare ``f()``): ``"param"``, ``"local"``, or ``None`` for

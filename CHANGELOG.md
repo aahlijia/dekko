@@ -90,6 +90,15 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   outside type (`new ClassPathResource(..).getContentAsString()`) is
   external instead of landing on a same-named in-repo method. Calls on
   an anonymous class (`new X() { .. }.m()`) are left as before.
+- **Literal arguments pick among a Java class's same-count overloads.**
+  When one class owns every in-repo method of a name and two or more
+  of its overloads take the written argument count, an argument that
+  visibly can't be passed to a parameter now rules that overload out:
+  `doesNotHaveBean(X.class)` picks `doesNotHaveBean(Class<?>)` over
+  `doesNotHaveBean(String)`, `zip.getEntry(0)` picks `getEntry(int)`,
+  and a lambda or method reference is never passed as `Object`. A
+  name's declared type counts too (`String name`). Before, these calls
+  stayed ambiguous; constructors already worked this way.
 
 ### Changed
 - **Bare names in docs link only on evidence.** A name in inline code

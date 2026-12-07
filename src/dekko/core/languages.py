@@ -1948,9 +1948,10 @@ _JAVA_CTOR_REF_VERSION = 1
 
 # Bump when ``extractor._java_typed_arg_kind`` changes which Java
 # construction arguments take a kind from their declared type (the
-# scopes ``_java_declared_type`` walks, the type-to-kind table). Code
-# outside the query.
-_JAVA_TYPED_ARG_VERSION = 1
+# scopes ``_java_declared_type`` walks, the type-to-kind table), or
+# ``extractor._collect_calls`` changes which Java calls get argument
+# kinds. Code outside the query.
+_JAVA_TYPED_ARG_VERSION = 2
 
 # Bump when ``extractor._java_in_anonymous_body`` changes which Java
 # calls and references it marks as inside an anonymous class body

@@ -1838,7 +1838,7 @@ def _collect_calls(
         if (
             spec.name == "java"
             and call_node is not None
-            and call_node.type == "object_creation_expression"
+            and (call_node.type in _JAVA_KINDED_CALLS)
         ):
             call.arg_kinds = _java_arg_kinds(args_node, patterns)
         calls.append(call)
@@ -2904,14 +2904,21 @@ _JAVA_ARG_KIND_BY_NODE = {
 }
 
 
+# The Java calls whose arguments' kinds can split overloads.
+_JAVA_KINDED_CALLS = frozenset(
+    {"object_creation_expression", "method_invocation"}
+)
+
+
 def _java_arg_kinds(
     args_node: Node | None,
     patterns: dict[int, frozenset[str]],
 ) -> tuple[str, ...] | None:
-    """What each argument of a Java construction visibly is.
+    """What each argument of a Java construction or method call visibly
+    is.
 
     Args:
-        args_node: The construction's argument list, if any.
+        args_node: The call's argument list, if any.
         patterns: Pattern variable names per function, filled as
             functions are met (``_java_pattern_names``).
 

@@ -5000,7 +5000,10 @@ def _java_overloads_by_count(
       still vetoes it, and the retry then finds nothing that fits);
     - none fits: no in-repo method of that name takes the count, so
       the call is external;
-    - two or more fit: ambiguous among them.
+    - two or more fit: a literal argument (or a name's declared type)
+      rules out the overloads it can't be passed to
+      (``_literal_viable``), so ``has(X.class)`` picks ``has(Class<?>)``
+      over ``has(String)``; ambiguous among those left.
 
     A receiver call by a JDK core-type method name
     (``_JAVA_STD_METHOD_NAMES``) is left as it was: a class owning
@@ -5034,6 +5037,7 @@ def _java_overloads_by_count(
     fits = [c for c in candidates if _arity_plausible(c, call, index)]
     if not fits:
         return _NOISE if repo_stems is not None else None
+    fits = _literal_viable(fits, getattr(call, "arg_kinds", None))
     if len(fits) > 1:
         return None
 
@@ -10827,8 +10831,8 @@ def _literal_viable(
     is not trusted over it.
 
     Args:
-        fitting: The constructors the written count fits.
-        arg_kinds: The construction's ``RawCall.arg_kinds``.
+        fitting: The constructors or methods the written count fits.
+        arg_kinds: The call's ``RawCall.arg_kinds``.
 
     Returns:
         The overloads no argument rules out, or ``fitting`` unchanged.
@@ -10854,7 +10858,8 @@ def _java_arg_slots(
     """What each written argument binds to in ``ctor``.
 
     Args:
-        ctor: A Java constructor.
+        ctor: A Java constructor or method (``_constructor_params``
+            reads either's plain parameter list).
         arg_kinds: One kind per written argument.
 
     Returns:
@@ -10911,6 +10916,9 @@ def _java_literal_rules_out(
     if kind == "null":
         return base in _JAVA_PRIMITIVES and not array and not whole_array
     if array:
+        return True
+    if kind == "lambda" and base == "Object":
+        # A lambda needs a functional interface as its target type.
         return True
     if kind.startswith("new:"):
         return base in _JAVA_NOT_OBJECTS and base != kind[4:]
