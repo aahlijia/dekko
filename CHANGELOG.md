@@ -155,6 +155,10 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   Calls inside the class's own file, from test files, and through a
   parameter keep their edges. TS `private` methods now carry
   `visibility: "private"` in `map.json`.
+- **TS type-alias members are fields.** The direct members of `type
+  Ctx = { cache: FileStateCache }` are now recorded like an
+  interface's, so `ctx.cache.get(..)` reaches `FileStateCache.get`
+  instead of staying ambiguous among every `get`.
 
 ### Changed
 - **Bare names in docs link only on evidence.** A name in inline code

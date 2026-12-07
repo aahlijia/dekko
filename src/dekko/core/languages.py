@@ -966,6 +966,12 @@ _TS_FIELD_QUERY = (
   (property_signature
     name: (property_identifier) @name
     type: (type_annotation)? @type) @field)
+
+(type_alias_declaration
+  value: (object_type
+    (property_signature
+      name: (property_identifier) @name
+      type: (type_annotation)? @type) @field))
 """
     + _JS_THIS_ASSIGN_FIELD
 )

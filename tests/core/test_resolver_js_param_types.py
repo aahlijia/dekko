@@ -210,3 +210,21 @@ def test_a_generic_or_called_outside_hop_keeps_its_edge(
     )
     for fn in ("a", "b"):
         assert _callees(g, f"src/use.ts::{fn}") == {"src/mgr.ts::Mgr.zzAbort"}
+
+
+def test_a_type_alias_member_is_walked(tmp_path: Path) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            "src/mgr.ts": _MGR,
+            "src/other.ts": (
+                "export class Pump { zzText(): string { return '' } }\n"
+            ),
+            "src/use.ts": (
+                "import { Mgr } from './mgr'\n"
+                "type Ctx = { cache: Mgr; n: number }\n"
+                "export function run(c: Ctx): void { c.cache.zzText() }\n"
+            ),
+        },
+    )
+    assert _callees(g, "src/use.ts::run") == {"src/mgr.ts::Mgr.zzText"}
