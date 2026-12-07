@@ -22,6 +22,11 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   `meta`.
 
 ### Fixed
+- **Release-note folders count as changelogs.** A doc under a folder
+  named like a changelog (`Release notes/v0.5.0.md`, `releases/2024.md`)
+  is now skipped by `docs --stale` unless `--all` is given, and ranks
+  last in `query docs`, the same as a `CHANGELOG.md`. Before, only the
+  file name was checked.
 - **More Obsidian wikilink forms resolve.** `[[#Heading]]` now links
   within the note itself instead of reporting the empty note name as
   missing; `[[Note\|alias]]` (a pipe escaped inside a table) splits its

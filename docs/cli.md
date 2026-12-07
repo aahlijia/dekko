@@ -2079,7 +2079,8 @@ docs.
 Paths in prose or code blocks and bare names never count as stale. An
 unknown bare name is as likely to belong to a library as to be a
 removed function. Changelogs and release notes (`CHANGELOG*`,
-`RELEASE*`, `HISTORY*` and similar) cite old paths on purpose, so they
+`RELEASE*`, `HISTORY*` and similar, or anything under a folder named
+that way, such as `Release notes/`) cite old paths on purpose, so they
 are skipped unless you pass `--all`. Pass paths to check only some
 docs: `dekko docs --stale docs/`.
 

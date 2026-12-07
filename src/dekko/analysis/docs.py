@@ -56,8 +56,8 @@ class SectionHit:
 
 
 def is_changelog(path: str) -> bool:
-    """Whether a doc is release notes, by its file name."""
-    return bool(_CHANGELOG_RE.match(path.rsplit("/", 1)[-1]))
+    """Whether a doc is release notes, by its file name or a folder's."""
+    return any(_CHANGELOG_RE.match(part) for part in path.split("/"))
 
 
 def sections_naming(index: MapIndex, targets: list[str]) -> list[SectionHit]:
