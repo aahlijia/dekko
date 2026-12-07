@@ -277,3 +277,85 @@ def test_name_no_repo_type_has_stays_outside(tmp_path: Path) -> None:
         },
     )
     assert _callees(g, "paint.cc::ui.Paint") == set()
+
+
+def _ambiguous(graph: CallGraph, caller: str) -> dict[str, list[str]]:
+    return {name: ids for c, name, ids in graph.ambiguous if c == caller}
+
+
+# ``Yielder::Shard`` is nested; a namespace function ``Shard`` rivals it.
+_YIELDER_H = (
+    "namespace tf {\n"
+    "class Yielder {\n"
+    " public:\n"
+    "  struct Shard {\n"
+    "    Shard() {}\n"
+    "  };\n"
+    "  void Refill();\n"
+    "};\n"
+    "}\n"
+)
+_SHARD_FN = "namespace tf {\nvoid Shard(int n) {}\n}\n"
+_POOL_OP = (
+    '#include "yielder.h"\n'
+    "namespace tf {\n"
+    "class PoolOp {\n"
+    " public:\n"
+    "  void Compute() { Shard(3); }\n"
+    "};\n"
+    "}\n"
+)
+_NESTED_SHARD = {
+    "yielder.h::tf.Yielder.Shard",
+    "yielder.h::tf.Yielder.Shard.Shard",
+}
+
+
+def test_bare_call_does_not_pick_a_hidden_nested_type_over_a_rival(
+    tmp_path: Path,
+) -> None:
+    graph = _graph(
+        tmp_path,
+        {"yielder.h": _YIELDER_H, "work.cc": _SHARD_FN, "op.cc": _POOL_OP},
+    )
+    caller = "op.cc::tf.PoolOp.Compute"
+    assert _callees(graph, caller) == set()
+    assert set(_ambiguous(graph, caller)["Shard"]) == _NESTED_SHARD | {
+        "work.cc::tf.Shard"
+    }
+
+
+def test_bare_call_with_no_visible_rival_keeps_the_nested_type(
+    tmp_path: Path,
+) -> None:
+    graph = _graph(tmp_path, {"yielder.h": _YIELDER_H, "op.cc": _POOL_OP})
+    assert _callees(graph, "op.cc::tf.PoolOp.Compute") == {
+        "yielder.h::tf.Yielder.Shard"
+    }
+
+
+def test_bare_call_in_the_class_or_a_derived_class_reaches_nested_type(
+    tmp_path: Path,
+) -> None:
+    graph = _graph(
+        tmp_path,
+        {
+            "yielder.h": _YIELDER_H,
+            "work.cc": _SHARD_FN,
+            "yielder.cc": (
+                '#include "yielder.h"\n'
+                "namespace tf {\nvoid Yielder::Refill() { Shard(); }\n}\n"
+            ),
+            "child.cc": (
+                '#include "yielder.h"\n'
+                "namespace tf {\n"
+                "class Child : public Yielder {\n"
+                " public:\n"
+                "  void Grow() { Shard(); }\n"
+                "};\n"
+                "}\n"
+            ),
+        },
+    )
+    assert _callees(graph, "yielder.cc::tf.Yielder.Refill") == _NESTED_SHARD
+    assert _callees(graph, "child.cc::tf.Child.Grow") == _NESTED_SHARD

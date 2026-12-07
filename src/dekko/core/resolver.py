@@ -3172,7 +3172,7 @@ def _resolve_call(
     target = walked or _within_scope(
         scoped,
         _java_member_type(call, caller, ctx)
-        or _unless_tie_settled_by_file(
+        or _ladder_pick_kept(
             call,
             _pick_candidate(
                 call,
@@ -3187,7 +3187,9 @@ def _resolve_call(
                     walk, call, unwalked, candidates
                 ),
             ),
+            candidates,
             via_implementors,
+            ctx,
         ),
     )
     if target is _NOISE or (
@@ -3224,14 +3226,33 @@ def _resolve_call(
     _record_ambiguous(caller_id, call.name, disclosed, ambiguous)
 
 
-def _unless_tie_settled_by_file(
+def _ladder_pick_kept(
+    call: RawCall,
+    target: "Symbol | _Noise | None",
+    candidates: list[Symbol],
+    via_implementors: bool,
+    ctx: "_WalkCtx",
+) -> "Symbol | _Noise | None":
+    """The ladder's ``target``, or ``None`` (the ambiguous row) when it
+    settled a tie on something that isn't evidence: the caller's own
+    file among implementors (``_implementor_tie_settled_by_file``), or
+    a nested type C++ lookup can't see (``_cpp_hidden_nested_pick``).
+    """
+    if _implementor_tie_settled_by_file(
+        call, target, via_implementors
+    ) or _cpp_hidden_nested_pick(call, target, candidates, ctx):
+        return None
+
+    return target
+
+
+def _implementor_tie_settled_by_file(
     call: RawCall,
     target: "Symbol | _Noise | None",
     via_implementors: bool,
-) -> "Symbol | _Noise | None":
-    """The ladder's ``target``, or ``None`` (the ambiguous row) when it
-    settled a tie among implementors on the one in the caller's own
-    file.
+) -> bool:
+    """Whether the ladder settled a tie among implementors on the one in
+    the caller's own file.
 
     A base-typed receiver says the object is some implementor; the
     caller's file defining one of them says nothing about which (a
@@ -3239,15 +3260,52 @@ def _unless_tie_settled_by_file(
     dataset's). A test file keeps the pick: a test builds its own fake
     implementor and calls it through the base.
     """
-    if (
+    return (
         via_implementors
         and isinstance(target, Symbol)
         and target.path == call.path
         and not is_test_path(call.path)
-    ):
-        return None
+    )
 
-    return target
+
+def _cpp_hidden_nested_pick(
+    call: RawCall,
+    target: "Symbol | _Noise | None",
+    candidates: list[Symbol],
+    ctx: "_WalkCtx",
+) -> bool:
+    """Whether a bare C/C++ call picked a nested type the caller's file
+    can't see (``_cpp_hidden_nested``) over a candidate it can.
+
+    ``Shard(..)`` in a kernel can't mean ``RecordYielder::Shard``, but
+    with that one out a lone rival would be picked on the name alone,
+    so the call stays ambiguous rather than gaining an edge. With no
+    visible rival the pick stands. Candidates are read only once the
+    pick itself is hidden, which few calls reach.
+    """
+    if (
+        call.receiver
+        or not isinstance(target, Symbol)
+        or _site_language(call.path) not in _CPP_FAMILY
+        or not _cpp_hidden_nested(target, call.path, ctx)
+    ):
+        return False
+
+    return any(not _cpp_hidden_nested(c, call.path, ctx) for c in candidates)
+
+
+def _cpp_hidden_nested(sym: Symbol, path: str, ctx: "_WalkCtx") -> bool:
+    """Whether ``sym`` is a C/C++ type nested in a class that lookup from
+    ``path`` can't see by bare name (``_cpp_nested_visible``), or such a
+    type's constructor (a method named for the type holding it)."""
+    if sym.kind in TYPE_KINDS:
+        return not _cpp_nested_visible(sym, path, ctx)
+    segs = [s for s in _PATH_SPLIT.split(sym.qualname) if s]
+    if sym.kind != "method" or len(segs) < 2 or segs[-2] != sym.name:
+        return False
+    holder = _cpp_enclosing_type(sym, ctx)
+
+    return holder is not None and not _cpp_nested_visible(holder, path, ctx)
 
 
 def _python_self_unrelated(

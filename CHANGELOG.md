@@ -272,6 +272,14 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   dataset kernel no longer lands on that kernel's own `Dataset`, since
   `input` is usually another dataset. A test file keeps the pick, as a
   test usually calls its own fake through the base.
+- **A bare C/C++ call doesn't pick a nested type it can't see.** C++
+  finds a type nested in a class by its bare name only inside that
+  class, a class derived from it, or a file defining its members. A
+  bare call elsewhere (gmock's `Field(&T::x, ..)`, mlir's
+  `Builder(context)`) no longer lands on such a type or its
+  constructor when another candidate exists; the call is ambiguous
+  among its candidates instead. With no other candidate the pick
+  stands.
 
 ### Changed
 - **A clean `docs --stale` run says so.** It prints `dekko: no stale
