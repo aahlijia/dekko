@@ -1988,8 +1988,15 @@ Each community row shows:
   that list, however busy it is.
 - **cohesion**: the share of its link weight that stays inside it.
   1.00 means nothing outside touches it.
-- **`spans:`** when its files sit in three or more top-level folders.
-  That's the cross-cutting subsystem `summary` can't show.
+- **`spans:`** the folders its files sit in, with file counts, when
+  three or more hold two files or more. When one folder holds them
+  all, the counts start below it (`spans in crates: project 36,
+  migrator 28, ...`); `.` counts files directly in that folder. A big
+  community with a long `spans:` line and low cohesion is held
+  together by shared helpers, not by one subsystem: the cross-cutting
+  grouping `summary` can't show. `--json` gives the folders as
+  `spans`, the folder they sit below as `spans_in`, and the counts as
+  `span_files`.
 
 After the rows come the five heaviest **bridges** (pairs of
 communities and the two files on each side that carry most of the
@@ -2012,8 +2019,10 @@ Tests are left out unless you pass `--tests`. That's the opposite of
 most commands (which have `--no-tests`), on purpose: shared test
 helpers call into every subsystem and would glue them into one big
 community. `--budget` (default 5000 tokens) sheds the mismatches first,
-then the bridges, then communities from the bottom. `--limit N` lists
-the first N. A map from before communities existed says so and asks
+then the bridges, then communities from the bottom. The footer's
+omitted count includes the bridges and mismatches sections. `--limit
+N` lists the first N. `--json` ignores `--budget` and `--limit` and
+lists every member file. A map from before communities existed says so and asks
 for `dekko map`.
 
 `summary` (and the `summary` MCP tool) lists the eight largest

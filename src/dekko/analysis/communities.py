@@ -262,7 +262,12 @@ class Community:
         top_files: The files with the most weight inside the community.
         key_symbols: The most-called symbols defined in it (fan-in).
         cohesion: Share of its edge weight that stays inside it.
-        spans: Top-level directories (up to 5), when it spans 3 or more.
+        spans: The folders its files sit in (up to 5, most files first),
+            when 3 or more hold two files or more; ``.`` stands for files
+            directly in ``spans_in``.
+        spans_in: The folder ``spans`` sit below, shortened; ``""`` at
+            the top of the view.
+        span_files: Files in each folder of ``spans``.
     """
 
     id: int
@@ -273,6 +278,8 @@ class Community:
     key_symbols: list[str]
     cohesion: float
     spans: list[str]
+    spans_in: str = ""
+    span_files: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -381,21 +388,27 @@ def describe(index: MapIndex, *, tests: bool) -> Report:
     linked = {node for pair in base.edges for node in pair}
     small = [g for g in base.stored if len(g) < _MIN_FILES and linked & set(g)]
     skip = _shared_depth(base.nodes)
-    communities = [
-        Community(
-            id=i,
-            label=label,
-            files=group,
-            symbols=sum(len(view.symbols_by_path.get(p, [])) for p in group),
-            top_files=_ranked(weights)[:_TOP_FILES],
-            key_symbols=_key_symbols(view, group),
-            cohesion=cohesion(group, base.edges),
-            spans=spans(group, skip),
+    communities = []
+    for i, (group, label, weights) in enumerate(
+        zip(base.groups, base.labels, base.inside), start=1
+    ):
+        where, counts = spans(group, skip)
+        communities.append(
+            Community(
+                id=i,
+                label=label,
+                files=group,
+                symbols=sum(
+                    len(view.symbols_by_path.get(p, [])) for p in group
+                ),
+                top_files=_ranked(weights)[:_TOP_FILES],
+                key_symbols=_key_symbols(view, group),
+                cohesion=cohesion(group, base.edges),
+                spans=list(counts),
+                spans_in=_short(where) if where else "",
+                span_files=counts,
+            )
         )
-        for i, (group, label, weights) in enumerate(
-            zip(base.groups, base.labels, base.inside), start=1
-        )
-    ]
     return Report(
         communities=communities,
         small_groups=len(small),
@@ -666,14 +679,36 @@ def _side(by_file: Counter[str], members: set[str]) -> list[str]:
     )[:2]
 
 
-def spans(group: list[str], skip: int) -> list[str]:
-    """The group's top-level directories (below the shared prefix),
-    most files first, when there are 3 or more of them."""
-    counts = Counter((p.split("/")[skip:-1] or ["."])[0] for p in group)
+def spans(group: list[str], skip: int) -> tuple[str, dict[str, int]]:
+    """The folders the group's files sit in, with file counts.
+
+    Counts start at the first level below the shared prefix and leave
+    out folders holding one file. While one folder holds every other
+    file, the counts move down inside it, so a group living under one
+    top folder (``crates/``) still shows what it spans. Returns the
+    folder the counts sit below (``""`` at the top) and up to 5
+    folders, most files first; ``("", {})`` when fewer than 3 remain.
+    """
+    below: list[str] = []
+    members = group
+    while True:
+        depth = skip + len(below)
+        counts = _span_counts(members, depth)
+        if len(counts) != 1 or "." in counts:
+            break
+        below.extend(counts)
+        members = [p for p in members if p.split("/")[depth] == below[-1]]
     if len(counts) < _MIN_FILES:
-        return []
+        return "", {}
     ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
-    return [d for d, _ in ranked[:_MAX_SPANS]]
+    return "/".join(below), dict(ranked[:_MAX_SPANS])
+
+
+def _span_counts(members: list[str], depth: int) -> dict[str, int]:
+    """Files per folder ``depth`` levels down (``.`` for files sitting
+    at that level), leaving out folders holding one file."""
+    counts = Counter((p.split("/")[depth:-1] or ["."])[0] for p in members)
+    return {d: n for d, n in counts.items() if n > 1}
 
 
 def splits(groups: list[list[str]]) -> list[tuple[str, int]]:
@@ -884,7 +919,9 @@ def _block(c: Community) -> str:
     if c.key_symbols:
         lines.append(f"   key: {', '.join(c.key_symbols)}")
     if c.spans:
-        lines.append(f"   spans: {', '.join(c.spans)}")
+        where = f" in {c.spans_in}" if c.spans_in else ""
+        counts = ", ".join(f"{d} {n}" for d, n in c.span_files.items())
+        lines.append(f"   spans{where}: {counts}")
     return "\n".join(lines)
 
 

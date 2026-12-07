@@ -130,12 +130,32 @@ def test_bridges_rank_community_pairs_by_cross_weight() -> None:
 
 
 def test_spans_lists_three_or_more_top_directories() -> None:
-    assert spans(["a/1.py", "b/1.py", "c/1.py", "a/2.py"], 0) == [
-        "a",
-        "b",
-        "c",
-    ]
-    assert spans(["a/1.py", "b/1.py"], 0) == []
+    group = [f"{d}/{n}.py" for d in "abc" for n in (1, 2)]
+
+    assert spans(group, 0) == ("", {"a": 2, "b": 2, "c": 2})
+    assert spans(group[:4], 0) == ("", {})
+
+
+def test_spans_leave_out_folders_holding_one_file() -> None:
+    group = ["a/1.py", "a/2.py", "a/3.py", "b/1.py", "b/2.py"]
+    group += ["c/1.py", "c/2.py", "d/1.py", "e/1.py"]
+
+    assert spans(group, 0) == ("", {"a": 3, "b": 2, "c": 2})
+
+
+def test_spans_start_below_a_folder_holding_every_group() -> None:
+    group = [f"crates/{d}/{n}.rs" for d in "abc" for n in (1, 2)]
+
+    where, counts = spans([*group, "tools/x.rs"], 0)
+
+    assert (where, counts) == ("crates", {"a": 2, "b": 2, "c": 2})
+
+
+def test_spans_count_files_directly_in_the_folder_as_dot() -> None:
+    group = ["src/a.py", "src/b.py", "src/c.py", "src/x/1.py", "src/x/2.py"]
+    group += ["src/y/1.py", "src/y/2.py"]
+
+    assert spans(group, 0) == ("src", {".": 3, "x": 2, "y": 2})
 
 
 def test_splits_lists_directories_cut_into_three_communities() -> None:

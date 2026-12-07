@@ -145,7 +145,13 @@ def _block(c: comm.Community) -> str:
 
 def _community_json(c: comm.Community) -> dict:
     doc = asdict(c)
-    for unused in ("symbols", "key_symbols", "spans"):
+    for unused in (
+        "symbols",
+        "key_symbols",
+        "spans",
+        "spans_in",
+        "span_files",
+    ):
         del doc[unused]
     return doc
 

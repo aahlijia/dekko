@@ -40,6 +40,16 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   `docs: N indexed`, and a `summary` that leaves its docs section out
   prints `docs: N files indexed (summary --docs for the doc section)`
   (JSON `docs_not_shown`).
+- **`communities` rows count the files in each folder they span.**
+  `spans: utils 190, bridge 25, services 23, tools 21, hooks 15` says
+  what a group held together by shared helpers holds. Folders with one
+  file are left out, and when one folder holds the rest the counts
+  start below it (`spans in crates: project 36, migrator 28, ...`), so
+  a repo with everything under one top folder gets the line too. In
+  `--json`, `spans` keeps its shape (a list of folder names, now the
+  ones the line shows), `spans_in` names the folder they sit below
+  (`""` at the top) and the new `span_files` maps each folder to its
+  file count.
 
 ### Fixed
 - **`map --output DIR` writes only to `DIR`.** It used to create the
