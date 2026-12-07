@@ -2615,47 +2615,6 @@ def run_install_target(args: argparse.Namespace) -> int:
     return target.uninstall(args)
 
 
-def _find_ancestor_map_root(path: Path) -> Path | None:
-    """Nearest ancestor directory (at or above ``path``) already
-    holding a ``.dekko/`` map, or ``None``.
-
-    Checks for an existing map *before* checking for a ``.git``
-    boundary at each level, not after -- the directory holding the map
-    is almost always also the git root (an ordinary top-level
-    ``dekko map .``), so checking ``.git`` first would immediately
-    short-circuit the walk right at the one directory this function
-    exists to find, defeating the check in the overwhelmingly common
-    case. A ``.git`` found at a level with no map of its own still
-    stops the walk (return ``None``) -- that boundary marks a distinct,
-    nested git repository (e.g. a submodule) between ``path`` and
-    whatever might be further up, not a subtree of the same repo.
-    Mapping a nested git repo as its own root is a legitimate,
-    intentional use case, not the footgun this function exists to
-    catch -- ``path`` itself is checked first (not just its ancestors)
-    so that mapping a submodule directory directly is never flagged,
-    regardless of what sits above it, and a directory that already has
-    its own map is never reported as its own "ancestor" (re-mapping a
-    directory in place is not the orphan-root surprise). A submodule's
-    ``.git`` is often a file (pointing at ``.git/modules/<name>``)
-    rather than a directory in modern git -- ``Path.exists()`` is true
-    for either, so no special-casing needed.
-    """
-    target = path.resolve()
-    current = target
-    while True:
-        has_map = (current / ".dekko" / "map.json").exists() or (
-            current / ".dekko" / "provenance.json"
-        ).exists()
-        if has_map:
-            return current if current != target else None
-        if (current / ".git").exists():
-            return None
-        parent = current.parent
-        if parent == current:
-            return None
-        current = parent
-
-
 def _reject_orphan_root(
     directory: str, subpath: str | None, force_new_root: bool
 ) -> int | None:
@@ -2691,7 +2650,7 @@ def _reject_orphan_root(
     if subpath is not None or directory == "." or force_new_root:
         return None
     resolved = Path(directory).resolve()
-    ancestor = _find_ancestor_map_root(resolved)
+    ancestor = repo_ops.ancestor_map_root(resolved)
     if ancestor is None:
         return None
     rel = resolved.relative_to(ancestor)
@@ -3819,6 +3778,37 @@ def _discard_stdout() -> None:
         return
 
 
+# Commands whose ``--root`` names a project to configure, not a map.
+_SETUP_COMMANDS = frozenset({"install", "uninstall", "hooks"})
+
+
+def _settle_root(args: argparse.Namespace, command: str) -> int | None:
+    """Check ``--root`` once, and lift a subdirectory to its repo's map.
+
+    A read from a subdirectory of a mapped repo used to build a second
+    map inside that subdirectory, which then answered for a fraction of
+    the code. A directory with its own map, or with its own ``.git``,
+    is still a root of its own.
+
+    Returns:
+        ``2`` with the reason printed when ``--root`` is not a
+        directory; ``None`` to go on.
+    """
+    root = getattr(args, "root", None)
+    if not isinstance(root, str) or not root:
+        return None
+    path = Path(root)
+    if not path.is_dir():
+        what = "is not a directory" if path.exists() else "does not exist"
+        print(f"dekko: root '{root}' {what}", file=sys.stderr)
+        return 2
+    if command not in _SETUP_COMMANDS:
+        found = repo_ops.ancestor_map_root(path.resolve())
+        if found is not None:
+            args.root = str(found)
+    return None
+
+
 def _main(argv: list[str] | None) -> int:
     """``main``'s dispatch, outside the closed-pipe guard."""
     args_list = list(sys.argv[1:] if argv is None else argv)
@@ -3829,6 +3819,9 @@ def _main(argv: list[str] | None) -> int:
 
     if args_list and args_list[0] in SUBCOMMANDS:
         args = build_subcommand_parser().parse_args(args_list)
+        code = _settle_root(args, args_list[0])
+        if code is not None:
+            return code
         if not no_daemon:
             try:
                 routed = daemon_mod.try_daemon(

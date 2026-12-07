@@ -277,6 +277,12 @@ asking one repo's question against another repo's map is a not-found
 error with plausible closest-matches pulled from the wrong repo, which
 is exactly the reply shape that used to carry no root line at all.
 
+A `root` that points into a subdirectory of a mapped repo reads the
+repo's map, the same as the CLI's `--root`, so a tool call never
+builds a second, partial map inside that subdirectory. Paths in tool
+arguments may be absolute (as Read and Grep print them) as long as
+they sit inside the repo; a path outside it is never looked up.
+
 **Note:** a running `dekko serve --mcp` process holds its code in memory
 for its whole lifetime, so restart it after a dekko upgrade. Since
 0.43.72 it knows when that has happened: an outdated server answers

@@ -526,4 +526,4 @@ def test_cli_doctor_nonexistent_root_exits_nonzero(
 ) -> None:
     bogus = tmp_path / "does-not-exist"
     assert cli.main(["doctor", "--root", str(bogus)]) == 2
-    assert "not a directory" in capsys.readouterr().err
+    assert "does not exist" in capsys.readouterr().err

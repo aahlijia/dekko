@@ -546,7 +546,8 @@ def _root_of(ctx: Context, args: dict) -> Path:
         if not path.is_dir():
             what = "is not a directory" if path.exists() else "does not exist"
             raise ToolError(f"root '{root}' {what}")
-        return path
+        # A subdirectory of a mapped repo reads the repo's map.
+        return repo_ops.ancestor_map_root(path) or path
     return ctx.default_root
 
 

@@ -30,6 +30,15 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   `git add -f .dekko/.staleignore` once.
 
 ### Fixed
+- **Reads from a subdirectory use the repo's map.** Running a read
+  command from a subdirectory of a mapped repo, or with `--root` (or an
+  MCP tool's `root`) pointing into one, used to build a second map in
+  that subdirectory that saw only part of the code. It now answers from
+  the repo's map and writes nothing there. A directory with its own map
+  or its own `.git` is still its own root.
+- **A missing `--root` gets one message.** Every command now prints
+  `dekko: root 'X' does not exist` (or `is not a directory`) and exits
+  2, instead of a different error per command.
 - **Absolute and untidy paths name the file.** `outline`, `query`,
   `context`, `deps`, `communities`, the doc commands and the MCP tools
   now accept an absolute path inside the repo (as Read and Grep print

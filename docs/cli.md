@@ -1088,6 +1088,18 @@ isolation, with no git submodule boundary of its own). A subdirectory
 that already has its own `.git` (a real git submodule) is never
 flagged, since that already marks a distinct, intentional root.
 
+Read commands follow the same rule. Run from a subdirectory of a
+mapped repo, or given `--root` pointing into one, they use the repo's
+map (paths in the output stay repo-relative) and write nothing in the
+subdirectory. MCP tools do the same with their `root` argument. A
+directory with its own map or its own `.git` is still its own root,
+and `dekko map SUBDIR --force-new-root` is the way to give a
+subdirectory a map of its own. A subdirectory with no map above it,
+up to the nearest `.git`, still gets a map built where it is.
+
+A `--root` that isn't a directory stops every command with one line,
+`dekko: root 'X' does not exist` (or `is not a directory`), and exit 2.
+
 ## Excluding files
 
 `--exclude GLOB` (repeatable) skips extra files for `dekko map`,

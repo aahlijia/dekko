@@ -1184,6 +1184,47 @@ def _locked_regen(root: Path) -> tuple[mapfile.MapIndex | None, int]:
         return index, 0
 
 
+def ancestor_map_root(path: Path) -> Path | None:
+    """Nearest ancestor directory (at or above ``path``) already
+    holding a ``.dekko/`` map, or ``None``.
+
+    Checks for an existing map *before* checking for a ``.git``
+    boundary at each level, not after -- the directory holding the map
+    is almost always also the git root (an ordinary top-level
+    ``dekko map .``), so checking ``.git`` first would immediately
+    short-circuit the walk right at the one directory this function
+    exists to find, defeating the check in the overwhelmingly common
+    case. A ``.git`` found at a level with no map of its own still
+    stops the walk (return ``None``) -- that boundary marks a distinct,
+    nested git repository (e.g. a submodule) between ``path`` and
+    whatever might be further up, not a subtree of the same repo.
+    Mapping a nested git repo as its own root is a legitimate,
+    intentional use case, not the footgun this function exists to
+    catch -- ``path`` itself is checked first (not just its ancestors)
+    so that mapping a submodule directory directly is never flagged,
+    regardless of what sits above it, and a directory that already has
+    its own map is never reported as its own "ancestor" (re-mapping a
+    directory in place is not the orphan-root surprise). A submodule's
+    ``.git`` is often a file (pointing at ``.git/modules/<name>``)
+    rather than a directory in modern git -- ``Path.exists()`` is true
+    for either, so no special-casing needed.
+    """
+    target = path.resolve()
+    current = target
+    while True:
+        has_map = (current / ".dekko" / "map.json").exists() or (
+            current / ".dekko" / "provenance.json"
+        ).exists()
+        if has_map:
+            return current if current != target else None
+        if (current / ".git").exists():
+            return None
+        parent = current.parent
+        if parent == current:
+            return None
+        current = parent
+
+
 def load_or_regen(
     root: Path, no_regen: bool
 ) -> tuple[mapfile.MapIndex | None, int]:

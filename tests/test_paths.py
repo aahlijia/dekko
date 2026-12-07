@@ -1,5 +1,7 @@
-"""Typed paths: absolute and untidy spellings, and the root boundary."""
+"""Typed paths: absolute and untidy spellings, the root boundary, and
+which map a read from a subdirectory uses."""
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -123,3 +125,63 @@ def test_mcp_outline_takes_an_absolute_path_and_refuses_outside(
     with pytest.raises(server.ToolError) as caught:
         server.tool_outline(ctx, {"target": "/etc/passwd"})
     assert "exists" not in str(caught.value)
+
+
+def _git_repo(root: Path) -> None:
+    subprocess.run(
+        ["git", "-C", str(root), "init", "-q"], check=True, capture_output=True
+    )
+
+
+def test_a_read_from_a_subdirectory_uses_the_repo_map(
+    make_mapped_repo: RepoFactory,
+    capsys: pytest.CaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = make_mapped_repo(FILES)
+    monkeypatch.chdir(root / "server")
+    assert cli.main(["query", "callers", "load"]) == 0
+    assert "cli/pick.py" in capsys.readouterr().out
+    # Shell spellings count from the working directory.
+    assert cli.main(["outline", "./index.py"]) == 0
+    assert "outline: server/index.py" in capsys.readouterr().out
+    assert cli.main(["outline", "../cli/pick.py"]) == 0
+    assert "outline: cli/pick.py" in capsys.readouterr().out
+    assert not (root / "server" / ".dekko").exists()
+
+
+def test_a_subdirectory_root_uses_the_repo_map(
+    make_mapped_repo: RepoFactory, capsys: pytest.CaptureFixture
+) -> None:
+    root = make_mapped_repo(FILES)
+    sub = str(root / "cli")
+    assert cli.main(["query", "callers", "load", "--root", sub]) == 0
+    assert "cli/pick.py" in capsys.readouterr().out
+    ctx = server.Context(default_root=root, no_regen=True)
+    assert "cli/pick.py" in server.tool_get_callers(
+        ctx, {"symbol": "load", "root": sub}
+    )
+    assert not (root / "cli" / ".dekko").exists()
+
+
+def test_a_nested_git_repo_stays_its_own_root(
+    make_mapped_repo: RepoFactory, capsys: pytest.CaptureFixture
+) -> None:
+    root = make_mapped_repo(FILES)
+    nested = root / "vendor_repo"
+    nested.mkdir()
+    (nested / "v.py").write_text("def v():\n    return 2\n")
+    _git_repo(nested)
+    assert cli.main(["query", "symbol", "v", "--root", str(nested)]) == 0
+    assert (nested / ".dekko" / "map.json").exists()
+
+
+@pytest.mark.parametrize("command", [["summary"], ["status"], ["diff"]])
+def test_a_missing_root_gets_one_message(
+    tmp_path: Path, capsys: pytest.CaptureFixture, command: list[str]
+) -> None:
+    missing = tmp_path / "nope"
+    assert cli.main([*command, "--root", str(missing)]) == 2
+    assert (
+        capsys.readouterr().err == f"dekko: root '{missing}' does not exist\n"
+    )

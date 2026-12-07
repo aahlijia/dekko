@@ -295,7 +295,9 @@ def test_no_daemon_flag_skips_routing(
 
 
 def test_main_reports_abandoned_daemon_request_without_local_fallback(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+    tmp_path: Path,
 ) -> None:
     """``cli.main()`` must not call ``args.func`` when ``try_daemon``
     raises ``DaemonRequestAbandonedError`` -- that would duplicate
@@ -313,7 +315,7 @@ def test_main_reports_abandoned_daemon_request_without_local_fallback(
     monkeypatch.setattr(cli, "run_status", _spy_run_status)
     monkeypatch.setattr(cli.daemon_mod, "try_daemon", _raise)
 
-    code = cli.main(["status", "--root", "/nonexistent"])
+    code = cli.main(["status", "--root", str(tmp_path)])
 
     assert code == daemon.EXIT_DAEMON_ABANDONED
     assert calls == []  # args.func must never have run
@@ -323,7 +325,7 @@ def test_main_reports_abandoned_daemon_request_without_local_fallback(
 
 
 def test_no_daemon_flag_bypasses_abandoned_request_handling(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """``--no-daemon`` must skip ``try_daemon`` entirely, so it can
     never observe (or be blocked by) an abandoned-request signal."""
@@ -333,7 +335,7 @@ def test_no_daemon_flag_bypasses_abandoned_request_handling(
 
     monkeypatch.setattr(cli.daemon_mod, "try_daemon", _raise)
 
-    code = cli.main(["status", "--root", "/nonexistent", "--no-daemon"])
+    code = cli.main(["status", "--root", str(tmp_path), "--no-daemon"])
     assert code in (0, 1)
 
 
@@ -1613,7 +1615,7 @@ def test_jobs_flag_explicit_detects_bare_and_equals_forms() -> None:
 
 
 def test_main_computes_jobs_explicit_from_raw_argv(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """``cli.main()`` must forward the raw-argv-derived ``jobs_explicit``
     signal into ``try_daemon`` -- a bare ``dekko diff`` is not
@@ -1627,15 +1629,15 @@ def test_main_computes_jobs_explicit_from_raw_argv(
     monkeypatch.setattr(cli.daemon_mod, "try_daemon", _spy)
     monkeypatch.setattr(cli, "run_diff", lambda args: 0)
 
-    cli.main(["diff", "--root", "/nonexistent"])
+    cli.main(["diff", "--root", str(tmp_path)])
     assert seen == [False]
 
     seen.clear()
-    cli.main(["diff", "--root", "/nonexistent", "--jobs", "1"])
+    cli.main(["diff", "--root", str(tmp_path), "--jobs", "1"])
     assert seen == [True]
 
     seen.clear()
-    cli.main(["diff", "--root", "/nonexistent", "--jobs=0"])
+    cli.main(["diff", "--root", str(tmp_path), "--jobs=0"])
     assert seen == [True]
 
 
