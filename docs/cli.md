@@ -1978,7 +1978,8 @@ Each community row shows:
   half the link weight inside a community and sits outside the
   folders the label names, the label adds it (`markdown + slug
   (./main.go)`). Folders every label starts with, like `src/myapp/`,
-  are left off. When two labels name the same folder (`analysis` and
+  are left off. A folder deeper than five levels keeps its first two
+  and its last (`core/spring-boot/…/context`). When two labels name the same folder (`analysis` and
   `analysis + render`), each gets its hub added so you can tell them
   apart.
 - **files and symbols**, the three files with the most weight inside

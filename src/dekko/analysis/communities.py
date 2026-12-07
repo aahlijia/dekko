@@ -247,6 +247,7 @@ _KEYS_PER_FILE = 2
 _MAX_BRIDGES = 5
 _MAX_SPLITS = 5
 _MAX_SPANS = 5
+_WHOLE_DEPTH = 5
 
 
 @dataclass
@@ -597,9 +598,11 @@ def _dirs_at(group: list[str], skip: int, depth: int) -> list[tuple[str, int]]:
 
 
 def _short(directory: str) -> str:
-    """Keep the first two segments and the last of a long directory."""
+    """Keep the first two segments and the last of a directory deeper
+    than ``_WHOLE_DEPTH``; the middle of a shallower one often names the
+    subsystem, so it stays."""
     parts = directory.split("/")
-    if len(parts) <= 3:
+    if len(parts) <= _WHOLE_DEPTH:
         return directory
     return f"{parts[0]}/{parts[1]}/…/{parts[-1]}"
 

@@ -325,6 +325,11 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   together by one file outside its folders, carrying half the link
   weight inside it, names that file (`markdown + slug (./main.go)`).
   Doc communities follow the same rule.
+- **Community labels show folders up to five levels deep in full.**
+  `tensorflow/lite/delegates/gpu/common` was cut to
+  `tensorflow/lite/…/common`, and the middle that was cut was often the
+  part that named the subsystem. Deeper folders still keep their first
+  two levels and their last.
 
 ### Changed
 - **A clean `docs --stale` run says so.** It prints `dekko: no stale

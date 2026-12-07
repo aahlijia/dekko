@@ -265,7 +265,7 @@ toml = [
 
 [[package]]
 name = "dekko"
-version = "1.13.46"
+version = "1.13.47"
 source = { editable = "." }
 dependencies = [
     { name = "pathspec" },

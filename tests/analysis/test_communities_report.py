@@ -56,6 +56,15 @@ def test_long_directory_names_lose_their_middle() -> None:
     assert labels == ["core/spring-boot/…/x"]
 
 
+def test_a_five_segment_folder_is_shown_whole() -> None:
+    deep = "tensorflow/lite/delegates/gpu/common"
+    group = [f"{deep}/model.cc", f"{deep}/shape.cc", f"{deep}/types.cc"]
+
+    labels = label_groups([group], [group], [*group, "other/x.cc"])
+
+    assert labels == [deep]
+
+
 def test_communities_with_the_same_label_name_their_hub() -> None:
     groups = [
         ["web/a.py", "web/b.py", "web/c.py"],
