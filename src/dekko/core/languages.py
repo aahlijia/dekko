@@ -1951,7 +1951,7 @@ _JAVA_CTOR_REF_VERSION = 1
 # scopes ``_java_declared_type`` walks, the type-to-kind table), or
 # ``extractor._collect_calls`` changes which Java calls get argument
 # kinds. Code outside the query.
-_JAVA_TYPED_ARG_VERSION = 2
+_JAVA_TYPED_ARG_VERSION = 3
 
 # Bump when ``extractor._java_in_anonymous_body`` changes which Java
 # calls and references it marks as inside an anonymous class body
@@ -1962,9 +1962,10 @@ _JAVA_ANONYMOUS_BODY_VERSION = 2
 
 # Bump when ``extractor._java_receiver_type`` changes which Java calls
 # get the declared type of their parameter or local receiver, or of
-# their chain's head (``RawCall.receiver_type``). Code outside the
-# query.
-_JAVA_RECEIVER_TYPE_VERSION = 2
+# their chain's head (``RawCall.receiver_type``), or
+# ``extractor._java_lambda_type`` changes which untyped lambda
+# parameters get a type. Code outside the query.
+_JAVA_RECEIVER_TYPE_VERSION = 3
 
 # Bump when ``extractor._java_receiver_init`` changes which Java local
 # receivers record the class they are built from

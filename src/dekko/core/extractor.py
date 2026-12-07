@@ -3253,17 +3253,59 @@ def _java_catch_type(node: Node, name: str, pos: int) -> str | None:
 
 
 def _java_lambda_type(node: Node, name: str, pos: int) -> str | None:
-    """A lambda parameter: its type when written, ``""`` when not."""
+    """A lambda parameter: its type when written, else the type a class
+    literal before the lambda names (``_java_class_literal_type``),
+    else ``""``."""
     params = node.child_by_field_name("parameters")
     if params is None:
         return None
     if params.type == "identifier":
-        return "" if _text(params) == name else None
+        return (
+            _java_class_literal_type(node) if _text(params) == name else None
+        )
     if params.type == "inferred_parameters":
         names = {_text(c) for c in params.named_children}
-        return "" if name in names else None
+        if name not in names:
+            return None
+        return _java_class_literal_type(node) if len(names) == 1 else ""
 
     return _java_param_type(params, name)
+
+
+def _java_class_literal_type(lam: Node) -> str:
+    """``X`` for a one-parameter lambda passed as a method call's last
+    argument right after ``X.class``, else ``""``.
+
+    ``isInstanceOfSatisfying(X.class, (x) -> ..)``, Gradle's
+    ``register(name, X.class, (task) -> ..)`` and Reactor's
+    ``onErrorMap(X.class, (ex) -> ..)`` share this shape: a ``Class<T>``
+    then a consumer of ``T``. A constructor, or a lambda with arguments
+    after it, often takes something else, so neither counts.
+    """
+    args = lam.parent
+    if (
+        args is None
+        or args.type != "argument_list"
+        or args.parent is None
+        or args.parent.type != "method_invocation"
+        or _named_sibling(lam, forward=True) is not None
+    ):
+        return ""
+    prev = _named_sibling(lam, forward=False)
+    if prev is None or prev.type != "class_literal":
+        return ""
+
+    return _text(prev).rsplit(".class", 1)[0].strip()
+
+
+def _named_sibling(node: Node, *, forward: bool) -> Node | None:
+    """The next (or previous) named sibling that isn't a comment."""
+    step = "next_named_sibling" if forward else "prev_named_sibling"
+    sibling = getattr(node, step)
+    while sibling is not None and sibling.is_extra:
+        sibling = getattr(sibling, step)
+
+    return sibling
 
 
 def _java_function_type(node: Node, name: str, pos: int) -> str | None:

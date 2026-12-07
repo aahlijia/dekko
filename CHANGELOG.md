@@ -99,6 +99,14 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   and a lambda or method reference is never passed as `Object`. A
   name's declared type counts too (`String name`). Before, these calls
   stayed ambiguous; constructors already worked this way.
+- **Java lambdas after `X.class` know their parameter's type.** In
+  `isInstanceOfSatisfying(Foo.class, (f) -> f.bar())`, Gradle's
+  `tasks.register(name, Foo.class, (task) -> ..)` and Reactor's
+  `onErrorMap(Foo.class, (ex) -> ..)`, the lambda's untyped parameter
+  is now read as a `Foo`, so calls on it reach `Foo`'s methods, or go
+  external when `Foo` is outside the repo. Before, they could land on
+  any in-repo method with the same name. Only a one-parameter lambda
+  passed last to a method call counts; constructors are left alone.
 
 ### Changed
 - **Bare names in docs link only on evidence.** A name in inline code

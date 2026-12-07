@@ -265,8 +265,10 @@ class RawCall:
             arguments (``ds`` in ``ds.getConnection().getMetaData()
             .getURL()``, or ``this.x``). ``None`` when the declaration
             says nothing (``auto x = f()``, an untyped lambda
-            parameter), the head is neither, or the language doesn't
-            record it (only C++ and Java do).
+            parameter other than ``(x)`` passed last right after
+            ``X.class`` to a Java method, which is an ``X``), the head
+            is neither, or the language doesn't record it (only C++ and
+            Java do).
             Read by the resolver's receiver walk, like a typed
             parameter.
         receiver_init: Java only: the class a local receiver is built
