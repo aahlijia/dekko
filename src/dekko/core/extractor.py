@@ -1996,6 +1996,96 @@ def _tag_call_scope(
         and call.receiver
     ):
         call.receiver_type = local_types.receiver_type(call, node)
+    elif spec.name == "rust" and node.type == "field_expression":
+        call.receiver_type = _rust_number_type(
+            node.child_by_field_name("value")
+        )
+
+
+# Rust's primitive number types, the only types an ``as`` cast to a
+# number can produce.
+_RUST_NUMBER_TYPES = frozenset(
+    {
+        "f32",
+        "f64",
+        "i8",
+        "i16",
+        "i32",
+        "i64",
+        "i128",
+        "isize",
+        "u8",
+        "u16",
+        "u32",
+        "u64",
+        "u128",
+        "usize",
+    }
+)
+_RUST_NUMBER_LITERALS = frozenset({"float_literal", "integer_literal"})
+_RUST_NUMBER_SUFFIX = re.compile(r"(?:[iu](?:8|16|32|64|128|size)|f32|f64)$")
+
+
+def _rust_literal_type(node: Node) -> str | None:
+    """The primitive a Rust number literal is: its suffix, else ``f64``
+    for a float and ``i32`` for an integer (Rust's defaults)."""
+    if node.type not in _RUST_NUMBER_LITERALS:
+        return None
+    suffix = _RUST_NUMBER_SUFFIX.search(_text(node))
+    if suffix is not None:
+        return suffix.group(0)
+
+    return "f64" if node.type == "float_literal" else "i32"
+
+
+def _rust_number_type(node: Node | None) -> str | None:
+    """The primitive number a Rust expression visibly is, or ``None``.
+
+    A literal, an ``as`` cast to a number, and parentheses or a unary
+    ``-`` around one. Arithmetic is read by ``_rust_arith_number_type``.
+    """
+    if node is None:
+        return None
+    if node.type in _RUST_NUMBER_LITERALS:
+        return _rust_literal_type(node)
+    if node.type == "type_cast_expression":
+        cast = node.child_by_field_name("type")
+        text = _text(cast) if cast is not None else ""
+        return text if text in _RUST_NUMBER_TYPES else None
+    if node.type == "parenthesized_expression":
+        inner = node.named_children
+        return _rust_number_type(inner[0]) if len(inner) == 1 else None
+    if node.type == "unary_expression" and node.children[0].type == "-":
+        return _rust_number_type(node.named_children[0])
+    if node.type == "binary_expression":
+        return _rust_arith_number_type(node)
+
+    return None
+
+
+def _rust_arith_number_type(node: Node) -> str | None:
+    """The primitive number a Rust ``a op b`` visibly is, or ``None``.
+
+    ``+``/``-`` with a number on the left, or a float literal on the
+    right; ``*``, ``/``, ``%`` with numbers on both sides. An integer
+    literal on the right of ``+``/``-`` is no evidence (``impl
+    Add<usize> for Offset`` is common), nor is one number beside ``*``
+    or ``/`` (``impl Mul<f32> for Pixels``). A repo type with ``impl
+    Sub<f64> for T`` would read as a number after ``t - 1.0``.
+    """
+    op = node.child_by_field_name("operator")
+    left = _rust_number_type(node.child_by_field_name("left"))
+    right = node.child_by_field_name("right")
+    if op is None or right is None:
+        return None
+    if op.type in ("+", "-"):
+        if left is not None or right.type != "float_literal":
+            return left
+        return _rust_literal_type(right)
+    if op.type in ("*", "/", "%") and _rust_number_type(right) is not None:
+        return left
+
+    return None
 
 
 def _java_receiver_type(
@@ -2890,11 +2980,65 @@ def _find_target_macro_invocations(
                         receiver=found.receiver,
                         line=found.node.start_point[0] + 1,
                         arg_count=found.arg_count,
+                        receiver_type=_rust_macro_receiver_number(found),
                     )
                 )
 
     for child in node.children:
         _find_target_macro_invocations(child, rel, spans, calls)
+
+
+def _rust_macro_receiver_number(found: "_MacroCallSite") -> str | None:
+    """The primitive number a macro dot-call's receiver token visibly
+    is (``(x - 13.5).abs()`` inside ``assert!``), or ``None``."""
+    if found.joiner != ".":
+        return None
+    dot = found.node.prev_sibling
+    token = dot.prev_sibling if dot is not None else None
+    if token is None:
+        return None
+    before = token.prev_sibling
+    if token.type in _RUST_NUMBER_LITERALS:
+        # ``tree.0.is_leaf()``: a literal after a dot is a tuple field.
+        dotted = before is not None and before.type == "."
+        return None if dotted else _rust_literal_type(token)
+    if token.type != "token_tree" or not _text(token).startswith("("):
+        return None
+    if before is not None and before.type in _RUST_TOKEN_CALL_OPENERS:
+        # ``f(1.0).abs()``: the group is an argument list.
+        return None
+
+    return _rust_token_number_type(token.children[1:-1])
+
+
+# Tokens after which a ``(..)`` group is a call's argument list.
+_RUST_TOKEN_CALL_OPENERS = frozenset(
+    {"identifier", "default", "union", ">", "!"}
+)
+
+
+def _rust_token_number_type(tokens: list[Node]) -> str | None:
+    """The primitive number a parenthesized token group visibly is.
+
+    The tokens before the first ``+``/``-`` are one literal or end in
+    ``as <number type>``; or, with no ``*``, ``/``, ``%`` at the top
+    level, a ``+``/``-`` is followed by a float literal. The token
+    form of ``_rust_number_type``.
+    """
+    ops = [i for i, t in enumerate(tokens) if t.type in ("+", "-")]
+    head = tokens[: ops[0]] if ops else tokens
+    if len(head) == 1 and head[0].type in _RUST_NUMBER_LITERALS:
+        return _rust_literal_type(head[0])
+    if len(head) >= 2 and head[-2].type == "as":
+        cast = _text(head[-1])
+        return cast if cast in _RUST_NUMBER_TYPES else None
+    if any(t.type in ("*", "/", "%") for t in tokens):
+        return None
+    for i in ops:
+        if i + 1 < len(tokens) and tokens[i + 1].type == "float_literal":
+            return _rust_literal_type(tokens[i + 1])
+
+    return None
 
 
 def _first_child_of_type(node: Node, node_type: str) -> Node | None:

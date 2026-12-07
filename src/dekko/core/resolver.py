@@ -7094,18 +7094,34 @@ def _call_walk(
 
 def _walk_written_receiver(call: RawCall, ctx: _WalkCtx) -> WalkResult | None:
     """A receiver whose type is written in it: a C/C++ cast's template
-    argument, or the type of a Java ``new X(..)``. ``None`` when the
-    receiver isn't one, or (Java) its type can't be read."""
+    argument, the type of a Java ``new X(..)``, or a Rust number
+    (``_walk_rust_number``). ``None`` when the receiver isn't one, or
+    (Java) its type can't be read."""
     if _site_language(call.path) in _CPP_FAMILY:
         cast = _WALK_CPP_CAST.match((call.receiver or "").strip())
         if cast is not None:
             return _walk_type_text(cast.group(1), call.path, ctx)
+    if call.receiver_type and call.path.endswith(".rs"):
+        return _walk_rust_number(call, ctx)
     built = _java_constructed_type(call)
     if built is None:
         return None
     result = _walk_type_text(built, call.path, ctx)
 
     return None if result.kind == "unknown" else result
+
+
+def _walk_rust_number(call: RawCall, ctx: _WalkCtx) -> WalkResult | None:
+    """A Rust receiver the extractor saw is a primitive number
+    (``(x - 1.0).abs()``, ``4.try_into()``): the call is std's.
+
+    It abstains when a repo trait can bring the name to an outside type
+    (``impl Lerp for f32`` makes ``(x - 1.0).lerp(..)`` the repo's).
+    """
+    if ctx.index.get(_RUST_TRAIT_REACH_KEY + call.name):
+        return None
+
+    return _WALK_FOREIGN
 
 
 def _java_constructed_type(call: RawCall) -> str | None:

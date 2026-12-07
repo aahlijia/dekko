@@ -173,6 +173,14 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   variable (a closure parameter, a `match` binding), so
   `this.get_mut(key)` no longer reaches the repo's one `get_mut`, and
   `this.clone()` is external instead of ambiguous.
+- **A Rust call on a number stays outside.** `(x - 1.0).abs()`,
+  `(a as i16 - b as i16).abs()`, `2u64.pow(n)` and `4.try_into()`,
+  also inside `assert!`, are now external instead of landing on the
+  repo's one `abs`, `pow` or `try_into` (gpui's `Pixels.abs` and
+  `ElementId.try_into` on zed). A receiver counts as a number when it
+  is a literal, an `as` cast to a number type, or arithmetic that
+  visibly yields one. A repo trait implemented for a number type still
+  takes the call.
 
 ### Changed
 - **Bare names in docs link only on evidence.** A name in inline code

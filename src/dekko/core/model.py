@@ -281,7 +281,9 @@ class RawCall:
             parameter other than ``(x)`` passed last right after
             ``X.class`` to a Java method, which is an ``X``), the head
             is neither, or the language doesn't record it (only C++,
-            Java and JS/TS do).
+            Java, JS/TS and Rust do). Rust: the primitive number a
+            receiver visibly is (a literal, an ``as`` cast to a number,
+            arithmetic on one: ``(x - 1.0).abs()`` records ``f64``).
             Read by the resolver's receiver walk, like a typed
             parameter.
         receiver_init: Java only: the class a local receiver is built
