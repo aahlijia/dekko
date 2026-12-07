@@ -355,6 +355,11 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   are dropped. A query left with no searchable word now lists the
   symbols of exactly that name, ignoring case. MCP `search_code` gets
   the same.
+- **`search` with no matches no longer calls the result
+  "low-confidence".** When nothing matched and test files were left
+  out, the note now says how many test-file symbols were not searched
+  and still suggests `--include-tests`, since the only match can sit in
+  a test file.
 
 ### Changed
 - **A clean `docs --stale` run says so.** It prints `dekko: no stale

@@ -562,6 +562,8 @@ def _exclusion_note(
             call with any excluded test symbols, confident or not.
     Returns:
         A one-line hint, or ``None`` when nothing is worth flagging.
+        With no hits it says the test symbols were not searched rather
+        than calling an empty result low-confidence.
     """
     if excluded_test_count <= 0:
         return None
@@ -570,6 +572,11 @@ def _exclusion_note(
     if top_score is not None and top_score >= LOW_CONFIDENCE_THRESHOLD:
         return None
     noun = "symbol" if excluded_test_count == 1 else "symbols"
+    if not hits:
+        return (
+            f"{excluded_test_count} test-file {noun} not searched, "
+            "re-run with --include-tests"
+        )
     return (
         f"{excluded_test_count} test-file {noun} excluded — "
         "low-confidence result, re-run with --include-tests"

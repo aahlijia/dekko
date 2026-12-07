@@ -207,6 +207,17 @@ def test_search_exclusion_note_absent_on_confident_top_hit(
     assert "note" not in doc
 
 
+def test_search_exclusion_note_on_zero_hits_makes_no_confidence_claim(
+    make_mapped_repo: RepoFactory, capsys: pytest.CaptureFixture
+) -> None:
+    root = make_mapped_repo(SRC)
+    assert cli.main(["search", "xyzxyzxyz", "--root", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "(no matches)" in out
+    assert "note: 1 test-file symbol not searched" in out
+    assert "low-confidence" not in out
+
+
 def test_search_exclusion_note_absent_with_include_tests(
     make_mapped_repo: RepoFactory, capsys: pytest.CaptureFixture
 ) -> None:
