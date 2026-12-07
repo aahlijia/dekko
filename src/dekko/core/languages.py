@@ -1954,8 +1954,10 @@ _JAVA_TYPED_ARG_VERSION = 1
 
 # Bump when ``extractor._java_in_anonymous_body`` changes which Java
 # calls and references it marks as inside an anonymous class body
-# (``RawCall.anonymous``). Code outside the query.
-_JAVA_ANONYMOUS_BODY_VERSION = 1
+# (``RawCall.anonymous``), or ``extractor._canonical_call_like`` changes
+# how it marks a receiver that is one (``new X() {}``). Code outside
+# the query.
+_JAVA_ANONYMOUS_BODY_VERSION = 2
 
 # Bump when ``extractor._java_receiver_type`` changes which Java calls
 # get the declared type of their parameter or local receiver, or of

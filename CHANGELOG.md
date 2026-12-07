@@ -84,6 +84,12 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   now resolves to `Command.Options.none`, the way `new Options()`
   already read; an enclosing class's own nested type is preferred too.
   Before, such calls had no callers or landed on another `Options`.
+- **Java calls on an inline `new X(..)` follow `X`.** `new
+  ApplicationContextRunner().withConfiguration(..)` now reaches the
+  inherited `withConfiguration`, and a call on a construction of an
+  outside type (`new ClassPathResource(..).getContentAsString()`) is
+  external instead of landing on a same-named in-repo method. Calls on
+  an anonymous class (`new X() { .. }.m()`) are left as before.
 
 ### Changed
 - **Bare names in docs link only on evidence.** A name in inline code

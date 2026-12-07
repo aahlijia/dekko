@@ -4170,8 +4170,10 @@ def _canonical_call_like(node: Node) -> str | tuple[Node, str] | None:
         if ctor is None:
             return "new " + _CANON_OPAQUE + "()"
         # ``new`` is a prefix; the constructor's own text is a leaf or
-        # a short access chain, so rendering it here is bounded.
-        return "new " + _canonical_expr(ctor) + "()"
+        # a short access chain, so rendering it here is bounded. A Java
+        # anonymous class keeps a ``{}`` mark: its type isn't ``ctor``'s.
+        body = any(c.type == "class_body" for c in node.named_children)
+        return "new " + _canonical_expr(ctor) + ("() {}" if body else "()")
     if kind == "macro_invocation":
         macro = node.child_by_field_name("macro")
         return (_text(macro) if macro else _CANON_OPAQUE) + "!()"

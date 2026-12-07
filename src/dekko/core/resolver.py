@@ -6803,6 +6803,10 @@ _WALK_MODULE_HEAD_LANGUAGES = frozenset(
 )
 # A C/C++ cast receiver, ``llvm::cast<T>()`` or ``static_cast<const
 # T*>()`` with its argument dropped: the value is a ``T``.
+_JAVA_NEW_RECEIVER = re.compile(
+    r"new\s+([A-Za-z_][\w.]*)\s*(?:<[^()]*>)?\s*\("
+)
+_PAREN_DEPTH = {"(": 1, ")": -1}
 _WALK_CPP_CAST = re.compile(
     r"(?:[A-Za-z_]\w*\s*::\s*)*(?:static_cast|dynamic_cast|"
     r"reinterpret_cast|const_cast|cast|dyn_cast|cast_or_null|"
@@ -6932,6 +6936,9 @@ def _call_walk(
     ``Health``'s same-named method. A C/C++ cast receiver
     (``llvm::cast<T>(v)``) is typed by its template argument.
 
+    A Java call on an inline construction (``new Runner().run()``) is
+    walked from the constructed type (``_java_constructed_type``).
+
     A foreign hop with more segments after it is ``unknown``: what it
     hands back may be in-repo. A C/C++ chain of calls on an outside type
     without type arguments stays foreign (``_foreign_holds_through``),
@@ -6950,10 +6957,9 @@ def _call_walk(
     spec = languages.spec_for_path(call.path)
     if spec is None or spec.field_query is None:
         return _WALK_UNKNOWN
-    if _site_language(call.path) in _CPP_FAMILY:
-        cast = _WALK_CPP_CAST.match((call.receiver or "").strip())
-        if cast is not None:
-            return _walk_type_text(cast.group(1), call.path, ctx)
+    written = _walk_written_receiver(call, ctx)
+    if written is not None:
+        return written
     segments = _walk_segments(call.receiver)
     if segments is None:
         return _walk_one_segment(call, caller, ctx)
@@ -6976,6 +6982,44 @@ def _call_walk(
         return _WALK_FOREIGN
 
     return result
+
+
+def _walk_written_receiver(call: RawCall, ctx: _WalkCtx) -> WalkResult | None:
+    """A receiver whose type is written in it: a C/C++ cast's template
+    argument, or the type of a Java ``new X(..)``. ``None`` when the
+    receiver isn't one, or (Java) its type can't be read."""
+    if _site_language(call.path) in _CPP_FAMILY:
+        cast = _WALK_CPP_CAST.match((call.receiver or "").strip())
+        if cast is not None:
+            return _walk_type_text(cast.group(1), call.path, ctx)
+    built = _java_constructed_type(call)
+    if built is None:
+        return None
+    result = _walk_type_text(built, call.path, ctx)
+
+    return None if result.kind == "unknown" else result
+
+
+def _java_constructed_type(call: RawCall) -> str | None:
+    """The type ``X`` when a Java call's whole receiver is ``new X(..)``.
+
+    ``None`` for any other receiver, including a chain on the
+    construction (``new X().a().b()``) and an anonymous class body
+    (``new X() { .. }.m()``), whose type isn't ``X``'s.
+    """
+    if _site_language(call.path) != "java":
+        return None
+    text = (call.receiver or "").strip()
+    head = _JAVA_NEW_RECEIVER.match(text)
+    if head is None:
+        return None
+    depth = 0
+    for at in range(head.end() - 1, len(text)):
+        depth += _PAREN_DEPTH.get(text[at], 0)
+        if depth == 0:
+            return head.group(1) if at == len(text) - 1 else None
+
+    return None
 
 
 def _foreign_holds_through(
