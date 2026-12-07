@@ -6582,8 +6582,11 @@ def _is_noise_call(
     # not a sibling-method call, and must not be exempted here — the
     # `receiver` text is the raw expression before the final call, so
     # only an exact match is the single-token shape `_self_container`
-    # itself checks.
-    if call.receiver in _SELF_RECEIVERS:
+    # itself checks. In Rust ``this`` is an ordinary binding (a gpui
+    # closure parameter, a ``match`` arm), so it gets no exemption.
+    if call.receiver in _SELF_RECEIVERS and not (
+        call.receiver == "this" and call.path.endswith(".rs")
+    ):
         return False
     first = _PATH_SPLIT.split(call.receiver)[0]
     if first in _AMBIENT_GLOBAL_RECEIVERS:
@@ -7417,7 +7420,11 @@ def _walk_rust_param(
     names the crate's ``filter`` module, whatever a parameter called
     ``filter`` holds.
     """
-    if not _rust_is_dot_call(call) or _walk_is_self(name, call.path):
+    if not _rust_is_dot_call(call):
+        return None
+    if name == "self":
+        return _walk_rust_outside_self(call, caller, ctx)
+    if _walk_is_self(name, call.path):
         return None
     param = _walk_param(caller, name)
     if param is None or not param.type:
@@ -7426,6 +7433,39 @@ def _walk_rust_param(
         return None
 
     return _walk_outside_param(name, caller, ctx)
+
+
+_RUST_PRELUDE_TYPES = frozenset({"Option", "Result", "Vec", "String", "Box"})
+
+
+def _walk_rust_outside_self(
+    call: RawCall, caller: Symbol, ctx: _WalkCtx
+) -> WalkResult | None:
+    """``self`` in an ``impl`` for a type visibly outside the repo,
+    walked: the call is external.
+
+    ``self.get_mut(key)`` in ``impl MergeFrom for collections::HashMap``
+    can only call the map's own method. Only an owner written as a path,
+    a prelude type or a primitive counts: a bare owner name may be a
+    repo type the walk can't see (windows-rs ``#[implement]`` types
+    deref to one). It abstains when a repo trait can bring the name to
+    an outside type, so ``self.merge_from(..)`` in ``impl MergeFrom for
+    Option<T>`` keeps its edge.
+    """
+    # The segment before the method: an impl inside ``mod debug`` is
+    # ``debug.Vec.method``.
+    parts = caller.qualname.split(".")
+    owner = parts[-2] if len(parts) > 1 else ""
+    written = "::" in owner or owner in _RUST_PRELUDE_TYPES
+    if not (written or owner in _RUST_PRIMITIVES):
+        return None
+    if ctx.index.get(_RUST_TRAIT_REACH_KEY + call.name):
+        return None
+    if _walk_container(caller, ctx).kind != "unknown":
+        return None
+    result = _walk_type_text(owner, caller.path, ctx)
+
+    return result if result.kind == "foreign" else None
 
 
 _JS_TYPE_HEAD = re.compile(r"(?<![\w$.])[A-Za-z_$][\w$]*")

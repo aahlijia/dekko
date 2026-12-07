@@ -165,6 +165,14 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   no longer dispatches to an implementor in a crate the caller doesn't
   depend on. Such a call is external, or keeps only the candidates its
   crate can reach.
+- **Rust `self` on an outside type, and Rust `this`, stay outside.**
+  `self.get_mut(key)` in `impl MergeFrom for collections::HashMap<K, V>`
+  (or for `Vec<u8>`, `serde_json::Value`) is now external instead of
+  landing on the repo's one `get_mut`. A repo trait implemented for the
+  outside type still keeps its edge. In Rust, `this` is an ordinary
+  variable (a closure parameter, a `match` binding), so
+  `this.get_mut(key)` no longer reaches the repo's one `get_mut`, and
+  `this.clone()` is external instead of ambiguous.
 
 ### Changed
 - **Bare names in docs link only on evidence.** A name in inline code
