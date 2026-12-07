@@ -149,6 +149,7 @@ from dekko.core.model import (
 )
 
 _SELF_RECEIVERS = {"self", "this", "Self", "cls"}
+_PY_SELF_RECEIVERS = ("self", "cls")
 _PATH_SPLIT = re.compile(r"::|\.|/")
 _INDEX_STEMS = {"__init__", "mod", "lib", "index"}
 # Languages whose imports are whole-*file* (``#include``), not
@@ -3198,6 +3199,7 @@ def _resolve_call(
                 not via_implementors
                 and _cpp_source_local_elsewhere(call, target, ctx)
             )
+            or _python_self_unrelated(call, target, caller, walk, ctx)
         )
     ):
         external.setdefault((caller_id, call.text), set()).add(call.line)
@@ -3216,6 +3218,94 @@ def _resolve_call(
         call, candidates, index, file_imports, repo_stems
     )
     _record_ambiguous(caller_id, call.name, disclosed, ambiguous)
+
+
+def _python_self_unrelated(
+    call: RawCall,
+    target: Symbol,
+    caller: Symbol | None,
+    walk: "WalkResult",
+    ctx: "_WalkCtx",
+) -> bool:
+    """Whether a Python ``self``/``cls`` call picked a method ``self``
+    can't be.
+
+    When the class walk gives up (a supertype clause up the chain is
+    unread, or ``self`` is a parameter outside any class), the ladder
+    still picks by name. In a class, ``self`` is that class or a
+    relative, so a method of a class no read heritage connects to it
+    is not the target. Outside a class (a decorator's wrapper, a
+    generated test function), only a class in the caller's own file
+    is close enough to trust.
+    """
+    if (
+        walk.kind == "typed"
+        or call.receiver not in _PY_SELF_RECEIVERS
+        or not call.path.endswith(_PY_EXTENSIONS)
+        or target.language != "python"
+    ):
+        return False
+    owner = _python_owner_class(target, ctx)
+    if owner is None:
+        return False
+    container = _walk_container(caller, ctx)
+    if container.kind != "typed":
+        return target.path != call.path
+
+    return not any(
+        _python_classes_related(c, owner, ctx) for c in container.layers[0]
+    )
+
+
+def _python_owner_class(member: Symbol, ctx: "_WalkCtx") -> Symbol | None:
+    """The class in ``member``'s file that holds it, if any."""
+    owner, _, _ = member.qualname.rpartition(".")
+    if not owner:
+        return None
+    name = owner.rsplit(".", 1)[-1]
+    for sym in ctx.by_name_path.get((name, member.path), ()):
+        if sym.kind in TYPE_KINDS and sym.qualname == owner:
+            return sym
+
+    return None
+
+
+def _python_classes_related(
+    cls: Symbol, other: Symbol, ctx: "_WalkCtx"
+) -> bool:
+    """Whether ``other`` is ``cls`` or a supertype or subtype of it the
+    map reads, within ``_WALK_SUPER_DEPTH + 2`` levels (memoized)."""
+    key = (cls.id, other.id)
+    hit = _PY_RELATED.get(key)
+    if hit is None:
+        hit = cls.id == other.id or any(
+            _walk_levels_reach(cls, other.id, step, ctx)
+            for step in (_walk_supertypes, _walk_direct_subtypes)
+        )
+        _PY_RELATED[key] = hit
+
+    return hit
+
+
+def _walk_levels_reach(
+    start: Symbol,
+    goal: str,
+    step: Callable[[Symbol, "_WalkCtx"], list[Symbol]],
+    ctx: "_WalkCtx",
+) -> bool:
+    """Whether ``step`` (up or down the heritage) reaches the type id
+    ``goal`` from ``start`` within ``_WALK_SUPER_DEPTH + 2`` levels."""
+    seen = {start.id}
+    level = [start]
+    for _ in range(_WALK_SUPER_DEPTH + 2):
+        level = [s for t in level for s in step(t, ctx) if s.id not in seen]
+        if not level:
+            return False
+        if any(s.id == goal for s in level):
+            return True
+        seen.update(s.id for s in level)
+
+    return False
 
 
 def _settled_by_scope(
@@ -6591,16 +6681,26 @@ def _is_noise_call(
     # not a sibling-method call, and must not be exempted here — the
     # `receiver` text is the raw expression before the final call, so
     # only an exact match is the single-token shape `_self_container`
-    # itself checks. In Rust ``this`` is an ordinary binding (a gpui
-    # closure parameter, a ``match`` arm), so it gets no exemption.
-    if call.receiver in _SELF_RECEIVERS and not (
-        call.receiver == "this" and call.path.endswith(".rs")
-    ):
+    # itself checks.
+    if _language_self_receiver(call):
         return False
     first = _PATH_SPLIT.split(call.receiver)[0]
     if first in _AMBIENT_GLOBAL_RECEIVERS:
         return True
     return is_guarded_method_name(call.name, call.path)
+
+
+def _language_self_receiver(call: _Referable) -> bool:
+    """Whether ``call``'s receiver is exactly a self name its language
+    has. In Rust ``this`` is an ordinary binding (a gpui closure
+    parameter, a ``match`` arm), and Python's are only ``self`` and
+    ``cls``, so neither gets ``this`` (nor Python ``Self``)."""
+    if call.receiver not in _SELF_RECEIVERS:
+        return False
+    if call.path.endswith(_PY_EXTENSIONS):
+        return call.receiver in _PY_SELF_RECEIVERS
+
+    return not (call.receiver == "this" and call.path.endswith(".rs"))
 
 
 def _shadowed_by_external_import(
@@ -6988,6 +7088,9 @@ _SCOPE_UNREAD: dict[str, bool] = {}
 # place, per layer's ids.
 _PY_MODULE_FILES: dict[str, str] = {}
 _PY_SUPERS_UNREAD: dict[tuple[str, ...], bool] = {}
+# Whether two Python classes are one, or one inherits from the other,
+# per (class id, other class id).
+_PY_RELATED: dict[tuple[str, str], bool] = {}
 
 
 def _reset_walk_memo() -> None:
@@ -7003,6 +7106,7 @@ def _reset_walk_memo() -> None:
         _SCOPE_UNREAD,
         _PY_MODULE_FILES,
         _PY_SUPERS_UNREAD,
+        _PY_RELATED,
     ):
         memo.clear()
     _RUST_REACH_MEMO.bind([])

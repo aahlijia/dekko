@@ -255,6 +255,15 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   class that was reached only by its name from another file loses that
   caller until the receiver's type is read; `unused` lists it, and
   `unused --dispatch` marks most of them as possible dispatch targets.
+- **Python `self` no longer lands on an unrelated class.** When a
+  class's base can't be read (`class T(tf.test.TestCase)`), or `self`
+  is a parameter outside any class (a decorator's wrapper, a generated
+  test function), `self.skipTest(..)` no longer reaches the repo's one
+  `skipTest` on some other test class; it is external. The class's own
+  methods and those of the bases the map does read keep their edges,
+  and outside a class a method in the same file still counts. In a
+  `.py` file `this` and `Self` are ordinary names, so `this.get()` no
+  longer reaches the repo's one `get`.
 
 ### Changed
 - **A clean `docs --stale` run says so.** It prints `dekko: no stale
