@@ -235,13 +235,13 @@ def _plant(root: Path) -> None:
     assert cli.main(["map", str(root), "--quiet"]) == 0
 
 
-def test_stale_is_silent_on_a_clean_tree(
+def test_stale_says_so_on_a_clean_tree(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     code, out, err = _run(capsys, "docs", "--stale", "--root", str(repo))
 
     assert code == 0
-    assert out == ""
+    assert out == "dekko: no stale references in 3 docs\n"
     assert "1 in changelogs" in err
 
 
@@ -253,6 +253,10 @@ def test_stale_reports_each_kind_of_rot(
     code, out, _ = _run(capsys, "docs", "--stale", "--root", str(repo))
 
     assert code == 1
+    assert out.splitlines()[0] == (
+        "dekko: 4 stale references in 1 of 4 docs (1 missing, 1 moved, "
+        "1 no such member, 1 past end of file)"
+    )
     assert "docs/rot.md" in out
     assert "../src/app/gone.py  (missing)" in out
     assert "src/app/walker.py:400  (past end of file)" in out
@@ -283,7 +287,7 @@ def test_stale_narrows_to_paths(
     )
 
     assert code == 0
-    assert out == ""
+    assert out == "dekko: no stale references in 1 doc\n"
 
 
 def test_stale_json(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -305,6 +309,108 @@ def test_stale_json(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert {"path", "line", "heading", "text", "why", "now"} <= set(
         doc["stale"][0]
     )
+    assert doc["docs"] == 4
+    assert doc["by_kind"] == {
+        "missing": 1,
+        "moved": 1,
+        "no-member": 1,
+        "past-end": 1,
+    }
+    assert doc["changelogs"] == 1
+    assert doc["meta"]["truncated_by"] is None
+
+
+def test_stale_json_caps_only_when_asked(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _plant(repo)
+
+    _, out, _ = _run(
+        capsys,
+        "docs",
+        "--stale",
+        "--json",
+        "--limit",
+        "1",
+        "--root",
+        str(repo),
+    )
+
+    doc = json.loads(out)
+    assert len(doc["stale"]) == 1
+    assert doc["count"] == 4
+    assert doc["meta"]["truncated_by"] == "limit"
+
+
+def test_stale_limit_zero_prints_counts_only(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _plant(repo)
+
+    code, out, _ = _run(
+        capsys, "docs", "--stale", "--limit", "0", "--root", str(repo)
+    )
+
+    lines = out.splitlines()
+    assert code == 1
+    assert len(lines) == 2
+    assert lines[0].startswith("dekko: 4 stale references")
+    assert "4 of 4 omitted" in lines[1]
+    assert "raise --limit" in lines[1]
+
+
+def test_stale_budget_caps_text_and_keeps_doc_lines(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _plant(repo)
+
+    code, out, _ = _run(
+        capsys, "docs", "--stale", "--budget", "30", "--root", str(repo)
+    )
+
+    lines = out.splitlines()
+    assert code == 1
+    assert lines[1] == "docs/rot.md"
+    assert lines[2].startswith("  ")
+    assert len(lines) == 4
+    assert "raise --budget" in lines[-1]
+
+
+def test_stale_kind_filters_rows_counts_and_exit(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _plant(repo)
+
+    code, out, _ = _run(
+        capsys,
+        "docs",
+        "--stale",
+        "--kind",
+        "past-end",
+        "--root",
+        str(repo),
+    )
+    assert code == 1
+    assert "(1 past end of file)" in out
+    assert "gone.py" not in out
+
+    code, out, _ = _run(
+        capsys,
+        "docs",
+        "--stale",
+        "--kind",
+        "no-heading",
+        "--root",
+        str(repo),
+    )
+    assert code == 0
+    assert out.startswith("dekko: no stale references")
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["docs", "--stale", "--kind", "bogus", "--root", str(repo)])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "missing, no-heading, no-member, past-end, moved" in err
 
 
 def test_docs_needs_an_action(

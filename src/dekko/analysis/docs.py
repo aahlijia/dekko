@@ -9,6 +9,7 @@ import json
 import re
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 from dekko.core import doc_edges
 from dekko.core.docs import (
@@ -19,6 +20,7 @@ from dekko.core.docs import (
     DocSection,
 )
 from dekko.render.mapfile import MapIndex
+from dekko.textutil import fit_to_budget
 
 _TIER_RANK = {EXTRACTED: 0, INFERRED: 1, AMBIGUOUS: 2}
 
@@ -205,21 +207,54 @@ def why_text(why: str, now: str | None) -> str:
     return _WHY_TEXT.get(why) or f"moved: now {now}"
 
 
+STALE_KINDS = ("missing", "no-heading", "no-member", "past-end", "moved")
+
+# Text only: --json stays whole unless capped, because scripts and CI
+# read its rows and must not lose them silently.
+STALE_BUDGET = 5000
+
+
+@dataclass(frozen=True)
+class StaleRows:
+    """The rows ``docs --stale`` lists, and what it left out.
+
+    Attributes:
+        rows: The rows in scope, sorted by doc path and line.
+        docs: How many indexed docs the check covered.
+        changelogs: Rows left out because they sit in release notes.
+        silenced: Rows left out by the silence list.
+    """
+
+    rows: list[DocDangling]
+    docs: int
+    changelogs: int
+    silenced: int = 0
+
+
 def run_stale(
     index: MapIndex,
+    root: Path,
     paths: list[str],
-    include_changelogs: bool,
+    *,
+    include_all: bool,
+    kinds: frozenset[str] | None,
+    limit: int | None,
+    budget: int | None,
     as_json: bool,
 ) -> int:
     """Print every doc reference that no longer points at code.
 
     Args:
         index: Loaded map index.
+        root: Repo root.
         paths: Only docs at or under these repo-relative paths; empty
             for every doc.
-        include_changelogs: Report release notes too; they cite removed
-            names and old paths on purpose, so they are skipped by
-            default.
+        include_all: Report release notes too; they cite removed names
+            and old paths on purpose, so they are skipped by default.
+        kinds: Only rows with these reasons; ``None`` for all.
+        limit: At most this many rows; ``None`` for no row cap.
+        budget: Approximate token cap; ``None`` for the default (text
+            only), ``0`` for no cap.
         as_json: Emit JSON instead of text.
 
     Returns:
@@ -229,38 +264,84 @@ def run_stale(
     if not index.has_doc_index:
         print(NO_DOC_INDEX, file=sys.stderr)
         return EXIT_CANNOT_TELL
-    rows = [d for d in index.doc_dangling if _wanted(index, d, paths)]
-    skipped = 0
-    if not include_changelogs:
-        kept = [d for d in rows if not _in_changelog(index, d)]
-        skipped, rows = len(rows) - len(kept), kept
+    found = _select(index, paths, include_all, kinds)
     if as_json:
-        stale = [_stale_json(index, d) for d in rows]
-        print(json.dumps({"stale": stale, "count": len(stale)}, indent=2))
+        _print_stale_json(index, found, limit, budget)
     else:
-        _print_stale(index, rows)
-    if skipped:
-        print(
-            f"dekko: note: {skipped} in changelogs not shown "
-            "(--all shows them)",
-            file=sys.stderr,
+        _print_stale(
+            index,
+            found,
+            limit,
+            STALE_BUDGET if budget is None else budget,
         )
-    return EXIT_STALE if rows else EXIT_CLEAN
+    _note_skips(found)
+
+    return EXIT_STALE if found.rows else EXIT_CLEAN
 
 
-def _wanted(index: MapIndex, d: DocDangling, paths: list[str]) -> bool:
+def _select(
+    index: MapIndex,
+    paths: list[str],
+    include_all: bool,
+    kinds: frozenset[str] | None,
+) -> StaleRows:
+    """The rows under ``paths`` with a wanted reason, changelogs aside."""
+    docs = [p for p in doc_paths(index) if _under(p, paths)]
+    rows = [
+        d
+        for d in index.doc_dangling
+        if _under(_doc_of(index, d), paths) and (not kinds or d.why in kinds)
+    ]
+    changelogs = 0
+    if not include_all:
+        docs = [p for p in docs if not is_changelog(p)]
+        kept = [d for d in rows if not _in_changelog(index, d)]
+        changelogs, rows = len(rows) - len(kept), kept
+    rows.sort(key=lambda r: (_doc_of(index, r), r.line))
+
+    return StaleRows(rows, len(docs), changelogs)
+
+
+def _under(doc: str, paths: list[str]) -> bool:
     if not paths:
         return True
-    doc = index.doc_sections[d.section].path
     for raw in paths:
         prefix = raw.removeprefix("./").rstrip("/")
         if doc == prefix or doc.startswith(prefix + "/"):
             return True
+
     return False
 
 
 def _in_changelog(index: MapIndex, d: DocDangling) -> bool:
     return is_changelog(index.doc_sections[d.section].path)
+
+
+def _by_kind(rows: list[DocDangling]) -> dict[str, int]:
+    """Rows per reason, most frequent first, ties by name."""
+    counts: dict[str, int] = {}
+    for d in rows:
+        counts[d.why] = counts.get(d.why, 0) + 1
+
+    return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def _header(index: MapIndex, found: StaleRows) -> str:
+    docs = _plural(found.docs, "doc")
+    if not found.rows:
+        return f"dekko: no stale references in {docs}"
+    stale_docs = len({_doc_of(index, r) for r in found.rows})
+    kinds = ", ".join(
+        f"{count} {_WHY_TEXT.get(why, why)}"
+        for why, count in _by_kind(found.rows).items()
+    )
+    refs = _plural(len(found.rows), "stale reference")
+
+    return f"dekko: {refs} in {stale_docs} of {docs} ({kinds})"
 
 
 def _stale_json(index: MapIndex, d: DocDangling) -> dict:
@@ -275,15 +356,64 @@ def _stale_json(index: MapIndex, d: DocDangling) -> dict:
     }
 
 
-def _print_stale(index: MapIndex, rows: list[DocDangling]) -> None:
-    """Group by doc: the doc's path, then one indented row per ref."""
+def _print_stale_json(
+    index: MapIndex,
+    found: StaleRows,
+    limit: int | None,
+    budget: int | None,
+) -> None:
+    rows = [_stale_json(index, d) for d in found.rows]
+    kept, meter = fit_to_budget([json.dumps(r) for r in rows], budget, limit)
+    doc = {
+        "stale": rows[: len(kept)],
+        "count": len(rows),
+        "docs": found.docs,
+        "by_kind": _by_kind(found.rows),
+        "changelogs": found.changelogs,
+        "meta": meter.as_dict(),
+    }
+    print(json.dumps(doc, indent=2))
+
+
+def _print_stale(
+    index: MapIndex,
+    found: StaleRows,
+    limit: int | None,
+    budget: int,
+) -> None:
+    """A header with the counts, then by doc: its path, one row per ref."""
+    header = _header(index, found)
+    if not found.rows:
+        print(header)
+        return
+    kept, meter = fit_to_budget(
+        _stale_lines(index, found.rows), budget, limit, prefix=header
+    )
+    print("\n".join([header, *kept]))
+    print(meter.footer())
+
+
+def _stale_lines(index: MapIndex, rows: list[DocDangling]) -> list[str]:
+    """One entry per ref; a doc's first ref carries the doc's path line,
+    so a cap never leaves a doc line with no row under it."""
+    lines: list[str] = []
     current = None
-    for d in sorted(rows, key=lambda r: (_doc_of(index, r), r.line)):
+    for d in rows:
         doc = _doc_of(index, d)
-        if doc != current:
-            print(doc)
-            current = doc
-        print(f"  {d.line}  {d.text}  ({why_text(d.why, d.now)})")
+        row = f"  {d.line}  {d.text}  ({why_text(d.why, d.now)})"
+        lines.append(row if doc == current else f"{doc}\n{row}")
+        current = doc
+
+    return lines
+
+
+def _note_skips(found: StaleRows) -> None:
+    if found.changelogs:
+        print(
+            f"dekko: note: {found.changelogs} in changelogs not shown "
+            "(--all shows them)",
+            file=sys.stderr,
+        )
 
 
 def _doc_of(index: MapIndex, d: DocDangling) -> str:

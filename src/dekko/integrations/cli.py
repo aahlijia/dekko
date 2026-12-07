@@ -461,6 +461,19 @@ def _row_count(value: str) -> int:
     return _count_at_least(value, 0)
 
 
+def _stale_kinds(value: str) -> frozenset[str]:
+    """``docs --kind``: a comma list of ``docs_mod.STALE_KINDS``."""
+    kinds = search.parse_kinds(value) or frozenset()
+    unknown = sorted(kinds - set(docs_mod.STALE_KINDS))
+    if unknown or not kinds:
+        raise argparse.ArgumentTypeError(
+            f"invalid kind {', '.join(unknown) or value!r}: expected "
+            f"{', '.join(docs_mod.STALE_KINDS)}"
+        )
+
+    return kinds
+
+
 def _positive_count(value: str) -> int:
     """``trace --max-paths``: 1 or more, since zero paths answers no
     question and used to print a false "no call path"."""
@@ -1465,15 +1478,38 @@ def build_subcommand_parser() -> argparse.ArgumentParser:
     p_docs.add_argument(
         "--stale",
         action="store_true",
-        help="list doc references to missing paths, lines past a "
-        "file's end, missing members of known types, and line links "
-        "whose symbol moved; exits 1 when any are found, 0 when clean",
+        help="list doc references to missing paths or docs, headings "
+        "no doc has, lines past a file's end, missing members of known "
+        "types, and line links whose symbol moved; exits 1 when any are "
+        "found, 0 when clean",
     )
     p_docs.add_argument(
         "--all",
         action="store_true",
         help="include changelogs and release notes, which cite removed "
         "names on purpose and are skipped by default",
+    )
+    p_docs.add_argument(
+        "--kind",
+        type=_stale_kinds,
+        default=None,
+        metavar="KIND[,KIND...]",
+        help="only these comma-separated reasons: "
+        f"{', '.join(docs_mod.STALE_KINDS)} (default: all)",
+    )
+    p_docs.add_argument(
+        "--limit",
+        type=_row_count,
+        default=None,
+        help="list at most N references (0: the counts only)",
+    )
+    p_docs.add_argument(
+        "--budget",
+        type=_token_budget,
+        default=None,
+        metavar="TOKENS",
+        help="approximate token cap on the listing (default: "
+        f"{docs_mod.STALE_BUDGET} for text, none for --json; 0 = no cap)",
     )
     _add_read_options(p_docs)
     p_docs.set_defaults(func=run_docs)
@@ -2946,8 +2982,12 @@ def run_docs(args: argparse.Namespace) -> int:
         return docs_mod.EXIT_CANNOT_TELL
     return docs_mod.run_stale(
         index,
+        Path(args.root).resolve(),
         args.paths,
-        include_changelogs=args.all,
+        include_all=args.all,
+        kinds=args.kind,
+        limit=args.limit,
+        budget=args.budget,
         as_json=args.as_json,
     )
 

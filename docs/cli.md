@@ -35,6 +35,7 @@ dekko query docs MapIndex            # the doc sections that name a symbol (or a
 dekko query docs docs/setup.md       # ...or, given a doc, the sections of other docs that link to it
 dekko query refs README.md#install   # the code a doc, or one of its sections, names
 dekko docs --stale                   # doc references that no longer point at code (exit 0/1)
+dekko docs --stale --kind missing    # ...only broken paths and links, as a CI gate
 dekko context run_map --budget 1500  # minimal context pack for an edit
 dekko search "retries failed http requests"  # free-text relevance search (a one-word query that is a symbol's name ranks it first)
 dekko search "..." --scorer embedding        # optional; needs dekko[search]
@@ -1782,7 +1783,7 @@ follows the same rule with its own 200-row default.
 `--budget 0` means no cap, on every command and MCP tool that takes a
 budget. It's the way to get a whole result from the commands that are
 budgeted by default (`affected`, `workset`, `search`, `summary`,
-`orient`), and like any explicit budget it also lifts the default row
+`orient`, and `docs --stale` text), and like any explicit budget it also lifts the default row
 limit and, on `affected`/`workset`, the runner line's 20-path cap. For the lean map, whose cap never goes away, `0` means the
 default size-scaled cap. A negative budget is a usage error.
 
@@ -2082,8 +2083,33 @@ removed function. Changelogs and release notes (`CHANGELOG*`,
 are skipped unless you pass `--all`. Pass paths to check only some
 docs: `dekko docs --stale docs/`.
 
+The first line counts what was found:
+
+```
+dekko: 32 stale references in 14 of 274 docs (24 missing, 8 no such heading)
+```
+
+A clean run prints `dekko: no stale references in 274 docs`. The rows
+follow, grouped under each doc's path, and a footer gives the token
+estimate and how many rows a cap left out. Text output is capped at
+about 5,000 tokens by default; the footer then says `raise --budget`.
+
+- `--budget TOKENS` sets the cap; `--budget 0` lists every row.
+- `--limit N` lists at most N references; `--limit 0` prints only the
+  header and footer.
+- `--kind KIND[,KIND...]` keeps only some reasons: `missing`,
+  `no-heading`, `no-member`, `past-end`, `moved`. The header, JSON and
+  exit code then describe only those, so `docs --stale --kind missing`
+  gates CI on broken paths alone.
+
+`--json` is never capped unless you pass `--limit` or `--budget`, so a
+script sees every row. It prints `stale` (one object per row: `path`,
+`line`, `heading`, `text`, `why`, `now`), `count` (every row in scope,
+even when `stale` is capped), `docs` (how many docs were checked),
+`by_kind`, `changelogs` (rows skipped in release notes) and `meta` (the usual `returned`, `total` and `truncated_by`).
+
 `docs --stale` exits 0 when nothing is stale and 1 when something is,
-so it works as a CI check. It exits 2 when the map was built before
+even when a cap hides the rows, so it works as a CI check. It exits 2 when the map was built before
 docs were indexed and `--no-regen` kept it from rebuilding.
 
 ### Links between docs

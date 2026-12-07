@@ -9,6 +9,18 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
 
 ## [Unreleased]
 
+### Added
+- **`docs --stale` counts what it found and caps its listing.** The
+  first line now gives the total, how many docs it covers and a count
+  per kind (`dekko: 32 stale references in 14 of 274 docs (24 missing,
+  8 no such heading)`). New flags: `--kind missing,no-heading` keeps
+  only some reasons (header, JSON and exit code follow), `--limit N`
+  caps the rows (`0` prints only the counts) and `--budget TOKENS`
+  caps the text, which now defaults to about 5,000 tokens with a
+  `raise --budget` footer; `--budget 0` lists everything. `--json` stays
+  whole unless capped and gains `docs`, `by_kind`, `changelogs` and
+  `meta`.
+
 ### Fixed
 - **More Obsidian wikilink forms resolve.** `[[#Heading]]` now links
   within the note itself instead of reporting the empty note name as
@@ -188,6 +200,8 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   receiver typed as the repo type still reaches its method.
 
 ### Changed
+- **A clean `docs --stale` run says so.** It prints `dekko: no stale
+  references in N docs` instead of nothing; the exit code is still 0.
 - **Bare names in docs link only on evidence.** A name in inline code
   with no path or owner (`` `provider` ``, `` `Result` ``,
   `` `vim_mode` ``) used to link to any repo symbol of that name, so
