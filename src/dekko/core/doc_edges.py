@@ -194,6 +194,8 @@ class DocTargets:
             GitHub slugs, numbered for repeats).
         titles: Doc → lowercased heading text → section index.
         slugs: Route (no slashes) → docs whose front matter claims it.
+        loose: Doc → anchor with dashes and underscores folded →
+            section index, for site generators that slug differently.
     """
 
     root: Path
@@ -204,6 +206,13 @@ class DocTargets:
     anchors: dict[str, dict[str, int]] = field(default_factory=dict)
     titles: dict[str, dict[str, int]] = field(default_factory=dict)
     slugs: dict[str, list[str]] = field(default_factory=dict)
+    loose: dict[str, dict[str, int]] = field(default_factory=dict)
+
+
+def _loose(anchor: str) -> str:
+    """Fold runs of ``-`` and ``_`` to one ``-``: devsite and Jekyll
+    slug ``Use Nightly Snapshots`` as ``use_nightly_snapshots``."""
+    return re.sub(r"[-_]+", "-", anchor)
 
 
 def build_targets(
@@ -272,6 +281,12 @@ def _add_heading(targets: DocTargets, at: int, section: DocSection) -> None:
         n += 1
         name = f"{base}-{n}"
     anchors[name] = at
+    loose = targets.loose.setdefault(section.path, {})
+    loose.setdefault(_loose(base), at)
+    if section.anchor:
+        # GitHub ignores ``{#id}`` and slugs the heading with it.
+        full = slug(f"{section.heading} {section.anchor}")
+        loose.setdefault(_loose(full), at)
     titles = targets.titles.setdefault(section.path, {})
     titles.setdefault(section.heading.strip().lower(), at)
 
@@ -524,9 +539,9 @@ def _section_for(
     for key in (wanted, wanted.lower(), slug(wanted)):
         if key in anchors:
             return anchors[key]
-    if wiki:
-        return targets.titles.get(doc, {}).get(wanted.lower())
-    return None
+    if wiki and wanted.lower() in targets.titles.get(doc, {}):
+        return targets.titles[doc][wanted.lower()]
+    return targets.loose.get(doc, {}).get(_loose(slug(wanted)))
 
 
 def _with_anchor(text: str, anchor: str) -> str:

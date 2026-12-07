@@ -40,6 +40,17 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   anywhere in the repo (`![v](pic.png)` for `media/pic.png`) stay
   quiet. A footnote definition (`[^1]: See.`) is no longer read as a
   link.
+- **More heading anchors resolve.** Kramdown ids (`## T {:#x}`,
+  `## T {: #x}`) work like `{#x}`, and `#t-x` reaches that heading too.
+  An anchor slugged with underscores (`#use_nightly_snapshots`) reaches
+  `## Use Nightly Snapshots`. A heading inside a blockquote
+  (`> ### Note`) is now a section links can point at.
+- **Headings are read more like GitHub renders them.** `# comment`
+  lines in a code block inside a blockquote and a lone `-` between list
+  items are no longer headings, and a one-line ```` ```code``` ```` span
+  no longer opens a code block that hides the headings after it. A
+  Setext heading (text underlined with `===` or `---`) that wraps over
+  several lines keeps all of its text.
 
 ## [1.13.0] - 2026-11-19
 

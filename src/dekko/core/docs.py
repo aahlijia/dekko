@@ -185,10 +185,13 @@ _MYST_OPTION_RE = re.compile(r"^(?:---|[\w-]+:(?:\s|$))")
 # The block tag a toctree's body is read under; braces keep it apart
 # from any language tag ``_tag`` gives.
 _TOCTREE = "{toctree}"
-_HEADING_ID_RE = re.compile(r"\s*\{#([\w.:-]+)(?:\s+[^}]*)?\}\s*$")
+# ``{#id}``, and kramdown's ``{:#id}`` / ``{: #id}``.
+_HEADING_ID_RE = re.compile(r"\s*\{:?\s*#([\w.:-]+)(?:\s+[^}]*)?\}\s*$")
 
 _ATX_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*#*[ \t]*$")
 _SETEXT_RE = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
+_LIST_ITEM_RE = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)")
+_QUOTE_RE = re.compile(r"^ {0,3}>[ \t]?")
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)")
 _RST_ADORN_CHARS = "=-~^\"'`*+#:._<>!$%&,;/?@[]\\|{}()"
 _RST_DIRECTIVE_RE = re.compile(
@@ -290,6 +293,7 @@ def _scan_markdown(
     headings: list[tuple[int, int, str]] = []
     cands: list[Candidate] = []
     fence: tuple[str, str] | None = None
+    quoted_fence = ""
     underline = -1
     for i in range(body, len(lines)):
         line, num = lines[i], i + 1
@@ -299,8 +303,14 @@ def _scan_markdown(
             else:
                 cands += _block_candidates(line, num, fence[1])
             continue
+        quoted_fence = _quoted_fence(line, quoted_fence)
+        if quoted_fence:
+            # A code block inside a blockquote: its ``# hidden`` lines
+            # are code, not headings.
+            cands += _md_line_candidates(line, num)
+            continue
         opened = _FENCE_OPEN_RE.match(line)
-        if opened:
+        if opened and not _is_inline_span(line, opened):
             raw = opened.group(2)
             tag = _TOCTREE if raw.lower() == _TOCTREE else _tag(raw)
             fence = (opened.group(1), tag)
@@ -309,11 +319,30 @@ def _scan_markdown(
             continue
         heading = _md_heading(lines, i)
         if heading is not None:
-            headings.append((num, heading[0], heading[1]))
-            if heading[2]:
+            start, level, text, setext = heading
+            headings.append((start + 1, level, text))
+            if setext:
                 underline = i + 1
         cands += _md_line_candidates(line, num)
     return headings, cands
+
+
+def _is_inline_span(line: str, opened: re.Match[str]) -> bool:
+    """```` ```code``` ```` on one line: a backtick fence's info string
+    never holds a backtick, so this is an inline span, not a fence."""
+    return opened.group(1)[0] == "`" and "`" in line[opened.end(1) :]
+
+
+def _quoted_fence(line: str, opener: str) -> str:
+    """The opener of the blockquoted code block ``line`` is in, if any."""
+    quote = _QUOTE_RE.match(line)
+    if quote is None:
+        return ""
+    inner = line[quote.end() :]
+    if opener:
+        return "" if _closes_fence(inner, opener) else opener
+    opened = _FENCE_OPEN_RE.match(inner)
+    return opened.group(1) if opened else ""
 
 
 def _closes_fence(line: str, opener: str) -> bool:
@@ -325,20 +354,39 @@ def _closes_fence(line: str, opener: str) -> bool:
     )
 
 
-def _md_heading(lines: list[str], i: int) -> tuple[int, str, bool] | None:
-    """``(level, text, is_setext)`` when line ``i`` opens a heading."""
-    atx = _ATX_RE.match(lines[i])
+def _md_heading(lines: list[str], i: int) -> tuple[int, int, str, bool] | None:
+    """``(start, level, text, is_setext)`` when line ``i`` ends a heading.
+
+    ``start`` is the heading's first line index: a Setext heading's text
+    may run over several lines, and its section starts at the first so
+    links on the earlier lines land in it.
+    """
+    atx = _ATX_RE.match(_QUOTE_RE.sub("", lines[i], count=1))
     if atx:
-        return len(atx.group(1)), (atx.group(2) or "").strip(), False
-    line = lines[i]
-    if i + 1 >= len(lines) or not line.strip():
-        return None
-    if _FENCE_OPEN_RE.match(line) or _SETEXT_RE.match(line):
+        return i, len(atx.group(1)), (atx.group(2) or "").strip(), False
+    if i + 1 >= len(lines) or not _is_paragraph_line(lines[i]):
         return None
     under = _SETEXT_RE.match(lines[i + 1])
-    if not under or len(line) - len(line.lstrip()) > 3:
+    if not under:
         return None
-    return (1 if under.group(1)[0] == "=" else 2), line.strip(), True
+    start = i
+    while start > 0 and _is_paragraph_line(lines[start - 1]):
+        start -= 1
+    text = " ".join(line.strip() for line in lines[start : i + 1])
+    return start, (1 if under.group(1)[0] == "=" else 2), text, True
+
+
+def _is_paragraph_line(line: str) -> bool:
+    """A line a Setext underline can turn into heading text."""
+    return bool(
+        line.strip()
+        and len(line) - len(line.lstrip()) <= 3
+        and not _FENCE_OPEN_RE.match(line)
+        and not _SETEXT_RE.match(line)
+        and not _ATX_RE.match(line)
+        and not _LIST_ITEM_RE.match(line)
+        and not _QUOTE_RE.match(line)
+    )
 
 
 def _md_line_candidates(line: str, num: int) -> list[Candidate]:

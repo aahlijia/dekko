@@ -70,6 +70,44 @@ def test_headings_inside_fences_are_ignored() -> None:
     assert [s.heading for s in _sections("a.md", text)] == ["Real"]
 
 
+def test_a_lone_dash_between_list_items_is_no_heading() -> None:
+    text = "- item\n-\n- other\n"
+
+    assert [s.level for s in _sections("a.md", text)] == [0]
+
+
+def test_a_setext_heading_joins_its_paragraph_lines() -> None:
+    text = "intro\n\nLine one\nLine two [b](b.md)\n===\nbody\n"
+
+    sections, groups = parse_doc("a.md", text)
+
+    assert [(s.heading, s.level, s.line) for s in sections] == [
+        ("a.md", 0, 1),
+        ("Line one Line two [b](b.md)", 1, 3),
+    ]
+    assert [[c.line for c in g] for g in groups] == [[], [4]]
+
+
+def test_a_blockquoted_heading_is_a_section() -> None:
+    text = "intro\n> ## Q\nbody\n"
+
+    assert [(s.heading, s.level, s.line) for s in _sections("a.md", text)][
+        1:
+    ] == [("Q", 2, 2)]
+
+
+def test_a_comment_in_a_blockquoted_fence_is_no_heading() -> None:
+    text = "# Top\n> ```rust\n> # hidden\n> ```\n"
+
+    assert [s.heading for s in _sections("a.md", text)] == ["Top"]
+
+
+def test_triple_backticks_closed_on_one_line_open_no_fence() -> None:
+    text = "```x```\n## H\n"
+
+    assert [s.heading for s in _sections("a.md", text)][1:] == ["H"]
+
+
 def test_front_matter_is_skipped() -> None:
     text = "---\ntitle: x\n---\n# Doc\nbody\n"
 

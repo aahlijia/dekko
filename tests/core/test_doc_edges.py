@@ -754,3 +754,67 @@ def test_a_slug_answers_only_under_its_own_root(tmp_path: Path) -> None:
     index = build_doc_index(tmp_path, ["blog/post.md", "docs/intro.md"], [])
 
     assert index.edges == []
+
+
+def test_a_kramdown_heading_id_is_read_with_or_without_a_space(
+    tmp_path: Path,
+) -> None:
+    index = _site(
+        tmp_path,
+        {
+            "n.md": "# N\n[a](b.md#x) [b](b.md#t-x) [c](b.md#y)\n",
+            "b.md": "# B\n## T {:#x}\n## U {: #y}\n",
+        },
+    )
+
+    assert {(s.heading, s.anchor) for s in index.sections} >= {
+        ("T", "x"),
+        ("U", "y"),
+    }
+    assert _edges(index) == {
+        ("n.md", "b.md", "T", "EXTRACTED"),
+        ("n.md", "b.md", "U", "EXTRACTED"),
+    }
+    assert not index.dangling
+
+
+def test_an_underscore_anchor_reaches_its_dashed_heading(
+    tmp_path: Path,
+) -> None:
+    index = _site(
+        tmp_path,
+        {
+            "n.md": "# N\n[s](b.md#use_nightly_snapshots)\n",
+            "b.md": "# B\n## Use Nightly Snapshots\n",
+        },
+    )
+
+    assert _edges(index) == {
+        ("n.md", "b.md", "Use Nightly Snapshots", "EXTRACTED"),
+    }
+    assert not index.dangling
+
+
+def test_repeated_headings_keep_their_numbers_beside_loose_anchors(
+    tmp_path: Path,
+) -> None:
+    index = _site(
+        tmp_path,
+        {
+            "n.md": "# N\n[one](b.md#a) [two](b.md#a-1)\n",
+            "b.md": "# B\n## A\n## A\n",
+        },
+    )
+
+    lines = {index.sections[e.target_section].line for e in index.edges}
+    assert lines == {2, 3}
+
+
+def test_a_link_reaches_a_blockquoted_heading(tmp_path: Path) -> None:
+    index = _site(
+        tmp_path,
+        {"n.md": "# N\n[q](b.md#q)\n", "b.md": "# B\n> ## Q\n"},
+    )
+
+    assert _edges(index) == {("n.md", "b.md", "Q", "EXTRACTED")}
+    assert not index.dangling
