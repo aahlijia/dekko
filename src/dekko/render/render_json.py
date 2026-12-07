@@ -258,7 +258,8 @@ def _symbol_row(sym: Symbol) -> dict:
 
     ``in_literal``/``literal_consumer`` are set on a small minority of
     symbols (object-literal members), and ``visibility`` on JVM
-    methods only, so writing their defaults on every row would grow
+    methods only (``scope`` on nested JS/TS functions only), so
+    writing their defaults on every row would grow
     the symbol table for nothing. ``fields`` is on type-kind symbols
     only, and ``receiver`` on Go receivers only, so they go the same
     way. The loaders' defaults make the absence mean the default.
@@ -266,7 +267,7 @@ def _symbol_row(sym: Symbol) -> dict:
     row = asdict(sym)
     if not row["in_literal"]:
         del row["in_literal"]
-    for key in ("literal_consumer", "visibility"):
+    for key in ("literal_consumer", "visibility", "scope"):
         if row[key] is None:
             del row[key]
 

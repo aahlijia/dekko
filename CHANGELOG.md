@@ -133,6 +133,15 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   A call partway through the chain, or an outside type with type
   arguments, is read as before. A parameter typed `URL` is no longer
   mistaken for a generic type parameter.
+- **A bare JS/TS call reaches the nested function its scope declares.**
+  Two sibling closures that each declare `function poll()` and call it
+  now each reach their own `poll` instead of leaving both calls
+  ambiguous (and both helpers listed by `unused`), and a nested
+  recursive `walk()` is no longer sent to other files' `walk`s. With no
+  nested declaration in scope, the file's one top-level function of
+  that name takes the call. `let`/`var` helpers and object-literal
+  members are read as before. Nested JS/TS functions carry a new
+  `scope` key (the lines of the block declaring them) in `map.json`.
 
 ### Changed
 - **Bare names in docs link only on evidence.** A name in inline code

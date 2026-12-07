@@ -1890,6 +1890,11 @@ def _resolve_ref(
         if len(alias) == 1 and alias[0].id != caller_id:
             edges.setdefault((caller_id, alias[0].id), set()).add(ref.line)
         return
+    lexical = _js_lexical_target(ref, by_name_path)
+    if lexical is not None:
+        if lexical.id != caller_id:
+            edges.setdefault((caller_id, lexical.id), set()).add(ref.line)
+        return
     same_file = by_name_path.get((ref.name, ref.path), [])
     caller = symbols_by_id.get(ref.caller_id or "")
     member = _java_member_type(ref, caller, ctx) if ctx is not None else None
@@ -3110,6 +3115,8 @@ def _resolve_call(
     walk = _call_walk(call, caller, ctx)
     if _settled_before_lookup(
         call, caller_id, walk, ctx, file_imports, edges, external
+    ) or _settled_by_scope(
+        call, caller_id, by_name_path, index, edges, ambiguous
     ):
         return
 
@@ -3203,6 +3210,65 @@ def _resolve_call(
         call, candidates, index, file_imports, repo_stems
     )
     _record_ambiguous(caller_id, call.name, disclosed, ambiguous)
+
+
+def _settled_by_scope(
+    call: RawCall,
+    caller_id: str,
+    by_name_path: dict[tuple[str, str], list[Symbol]],
+    index: dict[str, list[Symbol]],
+    edges: dict[tuple[str, str], set[int]],
+    ambiguous: dict[tuple[str, str], list[str]],
+) -> bool:
+    """Add the edge a bare JS/TS call's lexical scope names, if it
+    names one (``_js_lexical_target``). Returns whether it did."""
+    lexical = _js_lexical_target(call, by_name_path)
+    if lexical is None:
+        return False
+    _add_call_and_constructor(
+        caller_id, lexical, call, by_name_path, index, edges, ambiguous
+    )
+    return True
+
+
+def _js_lexical_target(
+    usage: RawCall | RawRef,
+    by_name_path: dict[tuple[str, str], list[Symbol]],
+) -> Symbol | None:
+    """The function a bare JS/TS name binds through its lexical scope.
+
+    Nested functions are flattened to file-level ids (``poll``,
+    ``poll#2``), so two sibling closures each declaring ``poll`` made
+    the call ambiguous, and a nested recursive ``walk`` fell through to
+    every other file's ``walk``. The innermost same-file function whose
+    declaring block (``Symbol.scope``) holds the usage's line is the
+    one the name means; with none, the file's single top-level function
+    of the name. ``None`` for anything else, which the ladder reads.
+    """
+    if (
+        usage.bound is not None
+        or not _written_bare(usage)
+        or _site_language(usage.path) not in _JS_FAMILY
+    ):
+        return None
+    same_file = by_name_path.get((usage.name, usage.path), ())
+    scoped = [
+        s
+        for s in same_file
+        if s.scope is not None and s.scope[0] <= usage.line <= s.scope[1]
+    ]
+    if scoped:
+        return min(scoped, key=lambda s: s.scope[1] - s.scope[0])
+    top = [
+        s
+        for s in same_file
+        if s.kind == "function"
+        and s.scope is None
+        and not s.in_literal
+        and "." not in s.qualname
+    ]
+
+    return top[0] if len(top) == 1 else None
 
 
 def _bare_js_call(call: RawCall) -> bool:

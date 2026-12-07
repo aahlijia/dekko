@@ -2001,6 +2001,11 @@ _CPP_QUALIFIED_SCOPE_VERSION = 2
 # outside the query.
 _JS_LOCAL_TYPE_VERSION = 1
 
+# Bump when ``extractor._mark_js_function_scopes`` changes which nested
+# JS/TS functions get a ``Symbol.scope`` or the lines it spans. Code
+# outside the query.
+_JS_FUNCTION_SCOPE_VERSION = 1
+
 
 def spec_fingerprint() -> str:
     """Hash every extraction spec, both tiers, into one invalidation key.
@@ -2025,8 +2030,8 @@ def spec_fingerprint() -> str:
     ``_JAVA_ANONYMOUS_BODY_VERSION``, ``_JAVA_RECEIVER_TYPE_VERSION``,
     ``_JAVA_RECEIVER_INIT_VERSION``, ``_CPP_LOCAL_TYPE_VERSION``,
     ``_KOTLIN_GENERIC_CALL_VERSION``, ``_RUST_USE_SCOPE_VERSION``,
-    ``_CPP_QUALIFIED_SCOPE_VERSION`` and ``_JS_LOCAL_TYPE_VERSION``,
-    which
+    ``_CPP_QUALIFIED_SCOPE_VERSION``, ``_JS_LOCAL_TYPE_VERSION`` and
+    ``_JS_FUNCTION_SCOPE_VERSION``, which
     each cover one piece of dispatch/recovery logic that lives outside any
     ``LanguageSpec`` (see those constants' own comments), plus every
     Tier-2 row (``tier2.TIER2_SPECS``), so editing a row re-extracts
@@ -2069,6 +2074,7 @@ def spec_fingerprint() -> str:
         f"rust_use_scope={_RUST_USE_SCOPE_VERSION}",
         f"cpp_qualified_scope={_CPP_QUALIFIED_SCOPE_VERSION}",
         f"js_local_type={_JS_LOCAL_TYPE_VERSION}",
+        f"js_function_scope={_JS_FUNCTION_SCOPE_VERSION}",
     ]
     for spec in TIER1_SPECS:
         for f in fields(spec):

@@ -104,6 +104,8 @@ def extract_file(root: Path, rel: str, spec: LanguageSpec) -> FileMap:
         return FileMap(path=rel, language=spec.name, error=str(exc))
 
     defs = _collect_definitions(spec, tree.root_node, rel)
+    if spec.name in _JS_FAMILY_SPECS:
+        _mark_js_function_scopes(spec, defs)
     _collect_fields(spec, tree.root_node, rel, defs)
     import_matches = _import_matches(spec, tree.root_node)
     bindings = _local_bindings(
@@ -2117,6 +2119,61 @@ class _CppLocals:
             self._table = _cpp_local_types(self._spec, self._root)
 
         return _cpp_receiver_type(self._table, call, node)
+
+
+# The JS/TS definitions a lexical scope binds by name.
+_JS_SCOPED_DEFS = frozenset(
+    {
+        "function_declaration",
+        "generator_function_declaration",
+        "variable_declarator",
+    }
+)
+
+
+def _mark_js_function_scopes(
+    spec: LanguageSpec, defs: list[tuple[Node, Symbol]]
+) -> None:
+    """Set ``Symbol.scope`` on each nested JS/TS function (see there)."""
+    scopes = spec.binding_function_scopes + spec.binding_block_scopes
+    for node, sym in defs:
+        if (
+            sym.kind != "function"
+            or node.type not in _JS_SCOPED_DEFS
+            or not _js_inside_function(spec, node)
+            or _js_reassignable(node)
+        ):
+            continue
+        scope = _scope_above(node.parent, scopes)
+        if scope is not None:
+            sym.scope = (scope.start_point[0] + 1, scope.end_point[0] + 1)
+
+
+def _js_inside_function(spec: LanguageSpec, node: Node) -> bool:
+    """Whether a definition sits inside some function's body."""
+    up = node.parent
+    while up is not None and up.parent is not None:
+        if up.type in spec.function_boundary_types:
+            return True
+        up = up.parent
+    return False
+
+
+def _js_reassignable(node: Node) -> bool:
+    """Whether a declarator is ``let``/``var``: it can be reassigned
+    before a call reaches it (``let stop = () => {}``, later set to a
+    Promise's resolve)."""
+    if node.type != "variable_declarator":
+        return False
+    decl = node.parent
+    keyword = decl.child(0) if decl is not None else None
+
+    return not (
+        decl is not None
+        and decl.type == "lexical_declaration"
+        and keyword is not None
+        and keyword.type == "const"
+    )
 
 
 class _JsLocals:

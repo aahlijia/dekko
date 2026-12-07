@@ -186,6 +186,12 @@ class Symbol:
         fields: The fields a type declares, in source order. Only
             type-kind symbols (``TYPE_KINDS``) carry them; the resolver
             walks a chained receiver (``self.hub.call()``) through them.
+        scope: For a JS/TS function declared inside another function
+            (``function poll()``, ``const helper = () => ..``), the
+            first and last line of the block that declares it: a bare
+            call there names it. ``None`` at module level, for a
+            ``let``/``var`` helper (it can be reassigned) and for an
+            object-literal member (it escapes with its object).
     """
 
     id: str
@@ -206,6 +212,7 @@ class Symbol:
     literal_consumer: str | None = None
     visibility: str | None = None
     fields: list[Field] = field(default_factory=list)
+    scope: tuple[int, int] | None = None
 
 
 @dataclass
