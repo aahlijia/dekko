@@ -195,7 +195,7 @@ def _target_text(
             )
         return f"{path} is a table of contents, left out of doc communities"
     if cid is None:
-        why = "small group" if links else "unconnected"
+        why = comm.unlisted_why(report, path)
         lines = [f"{path} is in no listed community ({why})"]
     else:
         lines = [f"{path} is in:", _block(by_id[cid])]

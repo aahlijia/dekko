@@ -107,7 +107,7 @@ from dekko.core.resolver import (
     jvm_package_dir,
     jvm_unreachable,
 )
-from dekko.core.walker import DEFAULT_EXCLUDE_DIRS
+from dekko.core.walker import DEFAULT_EXCLUDE_DIRS, DOC_EXTENSIONS
 from dekko.render.mapfile import MapIndex
 from dekko.source import read_lines
 from dekko.storage.cache import CACHE_DIR
@@ -243,6 +243,9 @@ _FIELD_STATE_CAUSES = {
 CAUSE_UNSUPPORTED_LANGUAGE = (
     "unparsed-language file — dekko can't parse this file at all"
 )
+# Docs are indexed for their links, never for calls, so a doc line is
+# prose that names the symbol, not a call the resolver missed.
+CAUSE_DOC_MENTION = "doc prose: dekko indexes docs for links, not calls"
 # A build script is skipped by design, so a call written in one is real
 # and still never in the map. Reading that line's shape instead gave a
 # different wrong answer per shape: a bare call was "unexplained", a
@@ -4691,6 +4694,10 @@ def _refine_cause(
     """Sharpen a cause the ladder settled on: a recorded reference that
     is a static member's receiver, or an open row that is an
     assignment to the name. Otherwise ``cause`` unchanged."""
+    if cause == CAUSE_UNSUPPORTED_LANGUAGE and hit.path.lower().endswith(
+        DOC_EXTENSIONS
+    ):
+        return CAUSE_DOC_MENTION
     if cause in _ASSIGNMENT_OPEN_CAUSES:
         return _assignment_cause(hit, bare_name) or cause
 

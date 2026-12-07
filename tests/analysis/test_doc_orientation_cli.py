@@ -623,3 +623,25 @@ def test_trace_from_a_doc_with_no_links_says_why(
 
     assert code == 1
     assert "(diagram.md links to no other doc)" in err
+
+
+def _docs_repo(tmp_path: Path, files: dict[str, str]) -> Path:
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text)
+    assert cli.main(["map", str(tmp_path), "--quiet"]) == 0
+    return tmp_path
+
+
+def test_communities_of_a_doc_in_a_small_group_names_its_mate(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _docs_repo(
+        tmp_path, {"a.md": "# A\n\n[B](b.md)\n", "b.md": "# B\n"}
+    )
+
+    _, out, _ = _run(capsys, "communities", "a.md", "--root", str(root))
+
+    assert (
+        out.strip() == "a.md is in no listed community (small group with b.md)"
+    )

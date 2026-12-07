@@ -888,8 +888,9 @@ def _target_text(
 ) -> str:
     by_id = {c.id: c for c in report.communities}
     if cid is None:
-        why = "small group" if links else "unconnected"
-        lines = [f"{path} is in no listed community ({why})"]
+        lines = [
+            f"{path} is in no listed community ({unlisted_why(report, path)})"
+        ]
     else:
         lines = [f"{path} is in:", _block(by_id[cid])]
     if links:
@@ -898,6 +899,18 @@ def _target_text(
             name = f"#{other} {by_id[other].label}" if other else "unlisted"
             lines.append(f"  {name}  {weight}")
     return "\n".join(lines)
+
+
+def unlisted_why(report: Report, path: str) -> str:
+    """Why ``path`` is in no listed community: the files it shares a
+    group too small to list with, or that it links to nothing."""
+    own = report.group_of.get(path)
+    mates = sorted(
+        p for p, g in report.group_of.items() if g == own and p != path
+    )
+    if own is None or not mates:
+        return "unconnected"
+    return f"small group with {', '.join(mates)}"
 
 
 def _links_of(report: Report, path: str) -> list[tuple[int | None, int]]:

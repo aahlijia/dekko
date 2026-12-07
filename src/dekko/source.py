@@ -10,6 +10,7 @@ import posixpath
 from pathlib import Path
 
 from dekko.core import languages
+from dekko.core.walker import DOC_EXTENSIONS
 
 
 def read_lines(root: Path, rel: str) -> list[str]:
@@ -121,8 +122,10 @@ def unmapped_reason(
     if not path.is_file():
         return None
     name = path.name
+    # Docs are indexed without a grammar, so only code gets this reply.
     if (
-        languages.spec_for_path(name) is None
+        not name.lower().endswith(DOC_EXTENSIONS)
+        and languages.spec_for_path(name) is None
         and languages.tier2_grammar_for_path(name) is None
     ):
         suffix = path.suffix

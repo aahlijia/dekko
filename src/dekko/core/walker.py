@@ -595,6 +595,12 @@ def _classify(
     if verdict != "ok":
         return verdict
     if not languages.is_supported(rel):
+        if rel.lower().endswith(DOC_EXTENSIONS) and not _within_size(
+            root / rel, max_file_size
+        ):
+            # Docs are indexed beside code, so a doc the size cap drops
+            # is reported with the code the cap drops.
+            return "too large"
         return _unindexed_verdict(rel)
     return _size_and_content_gate(
         root, rel, max_file_size, known_stat=known_stat, stat_out=stat_out

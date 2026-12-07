@@ -725,9 +725,11 @@ decided before any rung that reads the line's shape, the same way a
 file the map skipped is: those rungs guess why the resolver missed a
 call, and the resolver never saw the file. A bare `normalizeLiveReloadPort()`
 inside a `tasks.register(...) { ... }` closure used to read
-`unexplained miss`, and `version.forAntora()` a `qualified call`. Hits
-in files dekko does not recognize at all (`README.md`, `package.json`)
-keep the labels they had.
+`unexplained miss`, and `version.forAntora()` a `qualified call`. A
+hit in a doc (`.md`, `.mdx`, `.rst`) reads `doc prose: dekko indexes
+docs for links, not calls`: the line is prose that names the symbol,
+not a call the resolver missed. Hits in other files dekko does not
+recognize at all (`package.json`) keep the labels they had.
 
 **Two file-state shapes and the leftover line shapes (JS/TS), since
 1.5.10.** A one-line rule cannot see that a line sits inside a template
@@ -1989,7 +1991,9 @@ traffic between them) and the **directory mismatches**: folders whose
 files land in three or more communities. Files with no link to any
 other file are counted on the header line (`unconnected`), and groups
 under three files are folded into `small groups`. Both still answer
-`dekko communities <file>`.
+`dekko communities <file>`: a file in a folded group reads `is in no
+listed community (small group with a.md)`, naming the other files in
+its group, and a file with no links reads `(unconnected)`.
 
 On a big repo built around one shared framework, don't trust the
 biggest communities to be subsystems. Files that lean on the same
@@ -2061,7 +2065,10 @@ and matches them against the map. It never guesses from prose: a name
 only counts inside inline code or a code block, so a word like "run"
 or "load" in a sentence never turns into a link. Docs follow the same
 `--exclude`, `.dekkoignore`, vendored-dir and size rules as code, and
-dekko's own `.dekko/` pages are skipped.
+dekko's own `.dekko/` pages are skipped. A doc the size cap drops is
+counted under `skipped: too large` with the code, and `outline` on it
+says so. `query file` on a doc points at `outline` and `query refs`,
+which read docs.
 
 ```sh
 dekko query docs MapIndex            # which sections name this symbol

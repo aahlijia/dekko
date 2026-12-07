@@ -4141,6 +4141,13 @@ def _locate_file(index: MapIndex, target: str) -> tuple[str | None, int]:
     if not matches:
         wider = index.languages_by_path.keys() | index.hidden_test_symbols
         matches = paths_matching(index, target, wider)
+    if not matches and docs_mod.match_doc(index, target):
+        print(
+            f"dekko: '{target}' is a doc, not a code file; try "
+            f"`dekko outline {target}` or `dekko query refs {target}`",
+            file=sys.stderr,
+        )
+        return None, EXIT_NOT_FOUND
     if not matches:
         reason = languages.unindexed_reason(target) or unmapped_reason(
             index.root_dir, strip_dot_slash(target), index.provenance

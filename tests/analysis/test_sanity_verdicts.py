@@ -54,9 +54,7 @@ def test_comment_string_and_unparsed_lines_are_not_blind_spots(
         sanity.CAUSE_COMMENT_ELSEWHERE,
     }
     assert rows[("src/use.ts", 2)]["cause"] == sanity.CAUSE_STRING_MENTION
-    assert rows[("docs/guide.md", 1)]["cause"] == (
-        sanity.CAUSE_UNSUPPORTED_LANGUAGE
-    )
+    assert rows[("docs/guide.md", 1)]["cause"] == sanity.CAUSE_DOC_MENTION
 
 
 def test_a_real_qualified_call_keeps_a_call_label(

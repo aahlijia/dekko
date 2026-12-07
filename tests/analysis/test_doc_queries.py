@@ -808,3 +808,14 @@ def test_docs_on_a_folder_list_what_names_its_files(
 
     assert code == 0
     assert "README.md:5  Layout" in out
+
+
+def test_file_on_a_doc_points_at_the_doc_commands(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, err = _run(
+        capsys, "query", "file", "README.md", "--root", str(repo)
+    )
+
+    assert code == 3
+    assert "'README.md' is a doc, not a code file" in err

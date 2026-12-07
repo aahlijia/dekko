@@ -458,8 +458,30 @@ def test_a_symlink_to_a_file_no_grammar_maps_says_no_grammar(
     tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
     (tmp_path / "a.py").write_text("def f():\n    pass\n")
-    (tmp_path / "notes.md").write_text("#\n")
+    (tmp_path / "notes.txt").write_text("#\n")
+    (tmp_path / "rules.txt").symlink_to(tmp_path / "notes.txt")
+    assert cli.main(["map", str(tmp_path), "--quiet"]) == 0
+    err = _outline_err(tmp_path, "rules.txt", capsys)
+    assert "(exists, but no grammar maps .txt files)" in err
+
+
+def test_a_symlinked_doc_says_symlink_not_grammar(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    (tmp_path / "a.py").write_text("def f():\n    pass\n")
+    (tmp_path / "notes.md").write_text("# Notes\n")
     (tmp_path / "rules.md").symlink_to(tmp_path / "notes.md")
     assert cli.main(["map", str(tmp_path), "--quiet"]) == 0
     err = _outline_err(tmp_path, "rules.md", capsys)
-    assert "(exists, but no grammar maps .md files)" in err
+    assert "(a symlink; pass --follow-symlinks to map it)" in err
+
+
+def test_a_doc_over_the_size_cap_is_counted_and_named(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    (tmp_path / "a.py").write_text("def f():\n    pass\n")
+    (tmp_path / "BIG.md").write_text("# Big\n" + "words " * 100)
+    assert cli.main(["map", str(tmp_path), "--max-file-size", "200"]) == 0
+    assert "too large 1" in capsys.readouterr().out
+    err = _outline_err(tmp_path, "BIG.md", capsys)
+    assert "exceeded the size cap" in err

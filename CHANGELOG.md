@@ -296,6 +296,20 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
 - **`query docs <folder>` no longer says the folder holds no mapped
   files** when it does, and `query docs README.md#heading` no longer
   looks the whole string up as a symbol.
+- **Docs get the right reply when a code command misses them.**
+  `query file TESTING.md` (and `cohesion`) on an indexed doc now says
+  it is a doc and points at `outline` and `query refs`, and no reply
+  says a doc is unmapped because `no grammar maps .md files`: a
+  symlinked doc says it's a symlink, and an ignored one says so.
+- **A doc over `--max-file-size` is counted.** `dekko map` now lists it
+  under `skipped: too large` with the code the cap drops, and `outline`
+  on it names the size cap, instead of the doc vanishing silently.
+- **`communities <file>` names a small group's members.** A file in a
+  group too small to list read `(unconnected)` when its group's links
+  stayed inside the group; it now reads `(small group with b.md)`.
+- **`sanity` labels doc lines as doc prose.** A grep hit in a `.md`,
+  `.mdx` or `.rst` file reads `doc prose: dekko indexes docs for links,
+  not calls` instead of `unparsed-language file`.
 
 ### Changed
 - **A clean `docs --stale` run says so.** It prints `dekko: no stale
