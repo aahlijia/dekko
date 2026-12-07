@@ -1219,3 +1219,52 @@ def test_a_dot_dir_span_beside_other_kinds_stays_silent(
     text = "# Home\nRun `.github/x/check.js` first.\n"
 
     assert _root_doc_dangling(tmp_path, text, files) == set()
+
+
+def test_a_symbol_id_names_that_symbol(tmp_path: Path) -> None:
+    text = (
+        "# S\n`src/pkg/index.py::MapIndex.load` "
+        "`src/pkg/other.py::renderRow#2`\n"
+    )
+
+    index = _resolve(tmp_path, text)
+
+    assert {(x.tier, x.target) for x in index.links} == {
+        ("EXTRACTED", "src/pkg/index.py::MapIndex.load"),
+        ("EXTRACTED", "src/pkg/other.py::renderRow#2"),
+    }
+
+
+def test_a_symbol_id_with_an_unknown_overload_is_ambiguous(
+    tmp_path: Path,
+) -> None:
+    text = "# S\n`src/pkg/other.py::renderRow#3`\n"
+
+    (link,) = _resolve(tmp_path, text).links
+
+    assert link.tier == "AMBIGUOUS"
+    assert len(link.candidates) == 2
+
+
+def test_a_symbol_id_with_an_unknown_member_dangles(tmp_path: Path) -> None:
+    index = _resolve(tmp_path, "# S\n`src/pkg/index.py::MapIndex.gone`\n")
+
+    assert index.links == []
+    assert _dangling(index) == {
+        ("src/pkg/index.py::MapIndex.gone", "no-member", None)
+    }
+
+
+def test_a_symbol_id_in_an_unmapped_file_reads_as_its_path(
+    tmp_path: Path,
+) -> None:
+    index = _resolve(tmp_path, "# S\n`src/pkg/gone.py::helper`\n")
+
+    assert index.links == []
+    assert _dangling(index) == {("src/pkg/gone.py", "missing", None)}
+
+
+def test_a_rust_path_is_not_a_symbol_id() -> None:
+    assert _shapes("a.md", "`std::fs::read`") == {
+        ("std::fs::read", "span", "qualified")
+    }

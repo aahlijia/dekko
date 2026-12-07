@@ -62,8 +62,9 @@ class Candidate:
             (a code block), ``link`` (a link target), ``wiki`` (a
             ``[[wikilink]]``), ``route`` (a docs-site route such as
             ``/features/x``) or ``prose``.
-        shape: ``path``, ``qualified`` (dotted or ``::`` name) or
-            ``bare`` (one identifier).
+        shape: ``path``, ``qualified`` (dotted or ``::`` name),
+            ``bare`` (one identifier) or ``id`` (dekko's own symbol id,
+            ``path/to/file.py::Owner.name``).
         label: A link's text, empty for everything else.
         lang: The language a code block was tagged with, as dekko
             names it, so its names only match that language's code;
@@ -129,6 +130,11 @@ _NAME_TAGS = (
 _IDENT = r"[A-Za-z_]\w*"
 _QUALIFIED_RE = re.compile(
     rf"(?<![\w.:/-]){_IDENT}(?:(?:\.|::){_IDENT})+(?![\w/(-]*/)"
+)
+# dekko's own symbol id: ``path/to/file.ts::Owner.name`` (``#2`` for an
+# overload).
+_SYMBOL_ID_RE = re.compile(
+    rf"[\w./@+-]+::{_IDENT}(?:(?:\.|::){_IDENT})*(?:#\d+)?"
 )
 _NAME_RE = re.compile(rf"[~!@]?({_IDENT}(?:(?:\.|::){_IDENT})*)(?:\(.*\))?")
 _PATH_RE = re.compile(
@@ -619,6 +625,10 @@ def _span_candidates(content: str, num: int) -> list[Candidate]:
     """What one inline code span refers to."""
     if not content:
         return []
+    if _SYMBOL_ID_RE.fullmatch(content) and _looks_like_path(
+        content.partition("::")[0]
+    ):
+        return [Candidate(num, content, "span", "id")]
     path = _whole_path(content)
     if path is not None:
         return [Candidate(num, path, "span", "path")]
@@ -1111,7 +1121,9 @@ def _resolve_one(
     # that lives with the tests may name test code; exact paths still
     # resolve from anywhere.
     scope = _Scope(is_test_path(doc), _family(cand.lang), t.languages)
-    if cand.shape == "path":
+    if cand.shape == "id":
+        _resolve_id(t, at, doc, cand, index, scope)
+    elif cand.shape == "path":
         _resolve_path(t, at, doc, cand, index, scope)
     elif cand.shape == "qualified":
         _resolve_qualified(t, at, cand, index, scope)
@@ -1234,6 +1246,34 @@ def _resolve_path(
         return
     if cand.kind in ("link", "span") and _is_missing(t, cand, options, raw):
         _dangle(index, at, cand, "missing", None)
+
+
+def _resolve_id(
+    t: _Tables,
+    at: int,
+    doc: str,
+    cand: Candidate,
+    index: DocIndex,
+    scope: _Scope,
+) -> None:
+    """``file.ts::Owner.name``: that file's symbol, by id or qualname."""
+    path, _, qualname = cand.text.partition("::")
+    if path not in t.paths:
+        alone = Candidate(cand.line, path, cand.kind, "path")
+        _resolve_path(t, at, doc, alone, index, scope)
+        return
+    key = qualname.split("#", 1)[0].replace("::", ".")
+    found = [
+        s.id
+        for s in t.symbols_in.get(path, [])
+        if s.id == cand.text or s.qualname.replace("::", ".") == key
+    ]
+    if cand.text in found:
+        found = [cand.text]
+    if found:
+        _emit(index, at, cand, found, EXTRACTED)
+    else:
+        _dangle(index, at, cand, "no-member", None)
 
 
 def _suffix_matches(t: _Tables, raw: str) -> list[str]:

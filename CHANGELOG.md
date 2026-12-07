@@ -98,6 +98,12 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   `tensorflow/python/keras/`) is now `INFERRED`: a separately installed
   project can share that import name. A short module name such as
   `resolver.link` stays `EXTRACTED`.
+- **Docs can name a symbol by its dekko id.** Inline code such as
+  `` `src/app/walker.py::Walker.scan` `` (or `...#2` for an overload)
+  now links that symbol instead of just the file. A member the file no
+  longer has is a `no such member` row in `docs --stale`; a file that
+  isn't mapped is judged as a path. Rust and C++ paths like
+  `std::fs::read` are unaffected.
 
 ## [1.13.0] - 2026-11-19
 
