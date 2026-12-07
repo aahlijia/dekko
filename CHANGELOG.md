@@ -104,6 +104,10 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   longer has is a `no such member` row in `docs --stale`; a file that
   isn't mapped is judged as a path. Rust and C++ paths like
   `std::fs::read` are unaffected.
+- **Go package-qualified names in docs link.** `` `slug.Generate` ``
+  now finds `Generate` in the `slug/` package folder, whichever of its
+  files defines it, and links it as `EXTRACTED`. Inside a code block, or
+  when two folders are named `slug`, it stays `INFERRED`.
 
 ## [1.13.0] - 2026-11-19
 

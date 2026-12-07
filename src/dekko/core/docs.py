@@ -1088,9 +1088,12 @@ def _dir_extensions(paths: tuple[str, ...]) -> dict[str, set[str]]:
 
 
 def _module_of(path: str) -> str:
-    """A file's module path: no extension; a package index is its dir."""
+    """A file's module path: no extension; a package index is its dir,
+    and a Go file's package is its dir."""
     if "." not in path.rsplit("/", 1)[-1]:
         return path
+    if path.endswith(".go"):
+        return path.rpartition("/")[0]
     module, ext = path.rsplit(".", 1)
     stem = _PACKAGE_STEMS.get(ext)
     return module.removesuffix(stem) if stem else module
@@ -1560,7 +1563,7 @@ def _module_members(
             ]
         )
         if found:
-            return found, len(modules) == 1, split
+            return found, len({_module_of(p) for p in modules}) == 1, split
     return [], False, 0
 
 

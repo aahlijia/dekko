@@ -1268,3 +1268,53 @@ def test_a_rust_path_is_not_a_symbol_id() -> None:
     assert _shapes("a.md", "`std::fs::read`") == {
         ("std::fs::read", "span", "qualified")
     }
+
+
+def _go_repo(tmp_path: Path, *folders: str) -> list[FileMap]:
+    """``_repo`` plus a Go package per folder; the first folder's
+    ``b.go`` defines ``Generate``."""
+    files = _repo(tmp_path)
+    for folder in folders:
+        for name in ("a.go", "b.go"):
+            rel = f"{folder}/{name}"
+            (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / rel).write_text("package slug\n")
+            files.append(FileMap(rel, "go"))
+    home = f"{folders[0]}/b.go"
+    gen = _sym(home, "Generate", 1, 1)
+    gen.language = "go"
+    next(fm for fm in files if fm.path == home).symbols.append(gen)
+    return files
+
+
+def test_a_go_package_qualified_name_is_extracted(tmp_path: Path) -> None:
+    files = _go_repo(tmp_path, "pkg/slug")
+
+    index = _resolve_in(files, tmp_path, "# S\n`slug.Generate`\n")
+
+    assert _links(index) == {
+        ("slug.Generate", "EXTRACTED", "pkg/slug/b.go::Generate")
+    }
+
+
+def test_a_go_package_name_in_a_code_block_is_inferred(
+    tmp_path: Path,
+) -> None:
+    files = _go_repo(tmp_path, "pkg/slug")
+    text = "# S\n```go\nslug.Generate(title)\n```\n"
+
+    index = _resolve_in(files, tmp_path, text)
+
+    assert _links(index) == {
+        ("slug.Generate", "INFERRED", "pkg/slug/b.go::Generate")
+    }
+
+
+def test_two_go_packages_of_one_name_are_inferred(tmp_path: Path) -> None:
+    files = _go_repo(tmp_path, "pkg/slug", "internal/slug")
+
+    index = _resolve_in(files, tmp_path, "# S\n`slug.Generate`\n")
+
+    assert _links(index) == {
+        ("slug.Generate", "INFERRED", "pkg/slug/b.go::Generate")
+    }
