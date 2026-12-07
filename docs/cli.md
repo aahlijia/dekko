@@ -1109,6 +1109,10 @@ in; run `dekko map --help` for the details. Skips are reported
 separately in the run summary: `excluded` for `--exclude`, `ignored`
 for `.dekkoignore`.
 
+`.dekko/.staleignore` sits beside it but is a different list: it only
+silences rows of `docs --stale` (see that section) and never excludes
+a doc from the map.
+
 ## Notes
 
 Anchor a durable, committed note to a symbol — it shows up in
@@ -2107,7 +2111,44 @@ about 5,000 tokens by default; the footer then says `raise --budget`.
 script sees every row. It prints `stale` (one object per row: `path`,
 `line`, `heading`, `text`, `why`, `now`), `count` (every row in scope,
 even when `stale` is capped), `docs` (how many docs were checked),
-`by_kind`, `changelogs` (rows skipped in release notes) and `meta` (the usual `returned`, `total` and `truncated_by`).
+`by_kind`, `changelogs` (rows skipped in release notes), `silenced`
+(rows the silence list hid, below) and `meta` (the usual `returned`, `total` and `truncated_by`).
+
+#### Silencing intentional rows
+
+Some stale rows are on purpose: a plan that names files it will
+create, an authoring template, a link-syntax demo. List them in
+`.dekko/.staleignore`, which you write by hand. It uses gitignore
+syntax (comments, `**`, a trailing `/` for a folder, `!` to
+re-include, a glob with no `/` matches a name at any depth), and each
+glob is matched against two things:
+
+- the doc's path, the line a row prints under (`docs/*-plan.md`,
+  `docs/.doc-examples/`);
+- the reference's target as printed, without its `#anchor`
+  (`chapterXX.md`, `first-edition/`, `Example`). A glob with a folder
+  in it only matches a target written from the repo root.
+
+```
+# .dekko/.staleignore
+docs/.doc-examples/
+docs/.conventions/
+docs/*-plan.md
+```
+
+Silenced rows leave the header, the listing, `count` and the exit
+code, so a repo whose only rows are silenced exits 0. stderr says how
+many (`dekko: note: 21 silenced by .dekko/.staleignore (--all shows
+them)`), and `--all` lists them again with the changelogs. A glob that
+matches no stale row anywhere in the map (a typo, or a doc that got
+fixed) is named on stderr: `dekko: note: .dekko/.staleignore: silences
+nothing: docs/.doc-exmples/`. A line the gitignore syntax can't parse
+makes `docs --stale` exit 2, since a silence list it can't read must
+not turn into a pass or a false failure.
+
+The file is read on every run and never makes the map stale. A new
+`.dekko/` lets git track it; in a checkout whose `.dekko/` is older,
+run `git add -f .dekko/.staleignore` once.
 
 `docs --stale` exits 0 when nothing is stale and 1 when something is,
 even when a cap hides the rows, so it works as a CI check. It exits 2 when the map was built before

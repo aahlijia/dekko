@@ -1487,7 +1487,8 @@ def build_subcommand_parser() -> argparse.ArgumentParser:
         "--all",
         action="store_true",
         help="include changelogs and release notes, which cite removed "
-        "names on purpose and are skipped by default",
+        "names on purpose, and rows .dekko/.staleignore silences; both "
+        "are skipped by default",
     )
     p_docs.add_argument(
         "--kind",

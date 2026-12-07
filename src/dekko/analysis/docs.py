@@ -11,7 +11,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from dekko.core import doc_edges
+import pathspec
+
+from dekko.core import doc_edges, walker
 from dekko.core.docs import (
     AMBIGUOUS,
     EXTRACTED,
@@ -20,6 +22,7 @@ from dekko.core.docs import (
     DocSection,
 )
 from dekko.render.mapfile import MapIndex
+from dekko.storage.cache import CACHE_DIR, STALEIGNORE_FILE
 from dekko.textutil import fit_to_budget
 
 _TIER_RANK = {EXTRACTED: 0, INFERRED: 1, AMBIGUOUS: 2}
@@ -209,6 +212,8 @@ def why_text(why: str, now: str | None) -> str:
 
 STALE_KINDS = ("missing", "no-heading", "no-member", "past-end", "moved")
 
+_STALEIGNORE = f"{CACHE_DIR}/{STALEIGNORE_FILE}"
+
 # Text only: --json stays whole unless capped, because scripts and CI
 # read its rows and must not lose them silently.
 STALE_BUDGET = 5000
@@ -246,11 +251,12 @@ def run_stale(
 
     Args:
         index: Loaded map index.
-        root: Repo root.
+        root: Repo root, for ``.dekko/.staleignore``.
         paths: Only docs at or under these repo-relative paths; empty
             for every doc.
-        include_all: Report release notes too; they cite removed names
-            and old paths on purpose, so they are skipped by default.
+        include_all: Report release notes and silenced rows too;
+            release notes cite removed names and old paths on purpose,
+            so they are skipped by default.
         kinds: Only rows with these reasons; ``None`` for all.
         limit: At most this many rows; ``None`` for no row cap.
         budget: Approximate token cap; ``None`` for the default (text
@@ -259,12 +265,17 @@ def run_stale(
 
     Returns:
         0 when nothing is stale, 1 when something is, 2 when the map
-        predates the doc index.
+        predates the doc index or the silence list can't be read.
     """
     if not index.has_doc_index:
         print(NO_DOC_INDEX, file=sys.stderr)
         return EXIT_CANNOT_TELL
-    found = _select(index, paths, include_all, kinds)
+    try:
+        spec = walker.load_pathspec(root / CACHE_DIR / STALEIGNORE_FILE)
+    except ValueError as exc:
+        print(f"dekko: {_STALEIGNORE}: {exc}", file=sys.stderr)
+        return EXIT_CANNOT_TELL
+    found = _select(index, paths, include_all, kinds, spec)
     if as_json:
         _print_stale_json(index, found, limit, budget)
     else:
@@ -275,6 +286,7 @@ def run_stale(
             STALE_BUDGET if budget is None else budget,
         )
     _note_skips(found)
+    _note_unused_globs(index, spec)
 
     return EXIT_STALE if found.rows else EXIT_CLEAN
 
@@ -284,22 +296,27 @@ def _select(
     paths: list[str],
     include_all: bool,
     kinds: frozenset[str] | None,
+    spec: pathspec.PathSpec | None,
 ) -> StaleRows:
-    """The rows under ``paths`` with a wanted reason, changelogs aside."""
+    """The rows under ``paths`` with a wanted reason, changelogs and
+    silenced rows aside unless ``include_all``."""
     docs = [p for p in doc_paths(index) if _under(p, paths)]
     rows = [
         d
         for d in index.doc_dangling
         if _under(_doc_of(index, d), paths) and (not kinds or d.why in kinds)
     ]
-    changelogs = 0
+    changelogs = silenced = 0
     if not include_all:
         docs = [p for p in docs if not is_changelog(p)]
         kept = [d for d in rows if not _in_changelog(index, d)]
         changelogs, rows = len(rows) - len(kept), kept
+        if spec is not None:
+            kept = [d for d in rows if not _silenced(index, d, spec)]
+            silenced, rows = len(rows) - len(kept), kept
     rows.sort(key=lambda r: (_doc_of(index, r), r.line))
 
-    return StaleRows(rows, len(docs), changelogs)
+    return StaleRows(rows, len(docs), changelogs, silenced)
 
 
 def _under(doc: str, paths: list[str]) -> bool:
@@ -311,6 +328,21 @@ def _under(doc: str, paths: list[str]) -> bool:
             return True
 
     return False
+
+
+def _target(d: DocDangling) -> str:
+    """The reference as a path a glob can match: no ``#anchor``."""
+    return d.text.split("#", 1)[0]
+
+
+def _silenced(
+    index: MapIndex, d: DocDangling, spec: pathspec.PathSpec
+) -> bool:
+    """Whether a glob matches the row's doc or the target it names."""
+    target = _target(d)
+    return spec.match_file(_doc_of(index, d)) or bool(
+        target and spec.match_file(target)
+    )
 
 
 def _in_changelog(index: MapIndex, d: DocDangling) -> bool:
@@ -370,6 +402,7 @@ def _print_stale_json(
         "docs": found.docs,
         "by_kind": _by_kind(found.rows),
         "changelogs": found.changelogs,
+        "silenced": found.silenced,
         "meta": meter.as_dict(),
     }
     print(json.dumps(doc, indent=2))
@@ -412,6 +445,37 @@ def _note_skips(found: StaleRows) -> None:
         print(
             f"dekko: note: {found.changelogs} in changelogs not shown "
             "(--all shows them)",
+            file=sys.stderr,
+        )
+    if found.silenced:
+        print(
+            f"dekko: note: {found.silenced} silenced by {_STALEIGNORE} "
+            "(--all shows them)",
+            file=sys.stderr,
+        )
+
+
+def _note_unused_globs(
+    index: MapIndex, spec: pathspec.PathSpec | None
+) -> None:
+    """Name each glob that silences no row anywhere: a typo, or a fix.
+
+    Judged on every row in the map, not the run's scope, so a run on
+    one folder doesn't call another folder's glob unused.
+    """
+    if spec is None:
+        return
+    keys = {_doc_of(index, d) for d in index.doc_dangling}
+    keys |= {t for d in index.doc_dangling if (t := _target(d))}
+    unused = [
+        p.pattern
+        for p in spec.patterns
+        if p.include and not any(p.match_file(k) for k in keys)
+    ]
+    if unused:
+        print(
+            f"dekko: note: {_STALEIGNORE}: silences nothing: "
+            f"{', '.join(unused)}",
             file=sys.stderr,
         )
 

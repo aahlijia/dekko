@@ -20,6 +20,14 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   `raise --budget` footer; `--budget 0` lists everything. `--json` stays
   whole unless capped and gains `docs`, `by_kind`, `changelogs` and
   `meta`.
+- **`.dekko/.staleignore` silences intentional `docs --stale` rows.**
+  A hand-written gitignore-style list; each glob matches a row's doc
+  path or the target it names, so plan docs, templates and link-syntax
+  demos stop failing the check. Silenced rows are counted on stderr and
+  in JSON (`silenced`), `--all` lists them, a glob that silences
+  nothing is named, and an unreadable line exits 2. New `.dekko/`
+  folders let git track the file; in an existing one run
+  `git add -f .dekko/.staleignore` once.
 
 ### Fixed
 - **Release-note folders count as changelogs.** A doc under a folder

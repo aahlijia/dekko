@@ -448,6 +448,109 @@ def test_stale_kind_filters_rows_counts_and_exit(
     assert "missing, no-heading, no-member, past-end, moved" in err
 
 
+def _silence(root: Path, *globs: str) -> None:
+    (root / ".dekko" / ".staleignore").write_text("\n".join(globs) + "\n")
+
+
+def test_staleignore_silences_by_doc(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _plant(repo)
+    _silence(repo, "docs/rot.md")
+
+    code, out, err = _run(capsys, "docs", "--stale", "--root", str(repo))
+
+    assert code == 0
+    assert out.startswith("dekko: no stale references")
+    assert "4 silenced by .dekko/.staleignore" in err
+
+
+def test_staleignore_silences_by_target(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _plant(repo)
+    _silence(repo, "gone.py")
+
+    code, out, _ = _run(capsys, "docs", "--stale", "--root", str(repo))
+
+    assert code == 1
+    assert out.startswith("dekko: 3 stale references")
+    assert "gone.py" not in out
+
+
+def test_staleignore_reinclude(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _plant(repo)
+    _silence(repo, "docs/", "!docs/rot.md")
+
+    code, out, _ = _run(capsys, "docs", "--stale", "--root", str(repo))
+
+    assert code == 1
+    assert out.startswith("dekko: 4 stale references")
+
+
+def test_stale_all_shows_silenced_rows(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _plant(repo)
+    _silence(repo, "docs/rot.md")
+
+    code, out, err = _run(
+        capsys, "docs", "--stale", "--all", "--root", str(repo)
+    )
+
+    assert code == 1
+    assert out.startswith("dekko: 5 stale references")
+    assert "CHANGELOG.md" in out
+    assert "silenced" not in err
+
+
+def test_staleignore_names_a_glob_that_silences_nothing(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _plant(repo)
+    _silence(repo, "gone.py", "docs/rott.md")
+
+    code, out, err = _run(capsys, "docs", "--stale", "--root", str(repo))
+    assert code == 1
+    assert out.startswith("dekko: 3 stale references")
+    assert "silences nothing: docs/rott.md" in err
+
+    _, _, err = _run(
+        capsys, "docs", "--stale", "README.md", "--root", str(repo)
+    )
+    assert "silences nothing: docs/rott.md\n" in err
+
+
+def test_staleignore_bad_glob_cannot_tell(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _plant(repo)
+    _silence(repo, "\\")
+
+    code, _, err = _run(capsys, "docs", "--stale", "--root", str(repo))
+
+    assert code == 2
+    assert ".dekko/.staleignore" in err
+
+
+def test_staleignore_json_counts_silenced(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _plant(repo)
+    _silence(repo, "docs/rot.md")
+
+    code, out, _ = _run(
+        capsys, "docs", "--stale", "--json", "--root", str(repo)
+    )
+
+    doc = json.loads(out)
+    assert code == 0
+    assert doc["silenced"] == 4
+    assert doc["count"] == 0
+
+
 def test_docs_needs_an_action(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -133,7 +133,7 @@ def _git_files(root: Path) -> list[str] | None:
     return [p for p in proc.stdout.split("\0") if p]
 
 
-def _load_pathspec(path: Path) -> pathspec.PathSpec | None:
+def load_pathspec(path: Path) -> pathspec.PathSpec | None:
     """Build a ``gitwildmatch`` ``PathSpec`` from a file, or ``None``.
 
     Args:
@@ -170,7 +170,7 @@ def _load_dekkoignore(root: Path) -> pathspec.PathSpec | None:
     # import. By call time, both modules are fully initialized.
     from dekko.storage.cache import CACHE_DIR, DEKKOIGNORE_FILE
 
-    return _load_pathspec(root / CACHE_DIR / DEKKOIGNORE_FILE)
+    return load_pathspec(root / CACHE_DIR / DEKKOIGNORE_FILE)
 
 
 def _walk_files(root: Path) -> list[str]:
@@ -186,7 +186,7 @@ def _walk_files(root: Path) -> list[str]:
     handling exists to fix, for any repo without a ``.git/`` (the
     ``_git_files`` path has no equivalent pruning step to begin with).
     """
-    spec = _load_pathspec(root / ".gitignore")
+    spec = load_pathspec(root / ".gitignore")
     found: list[str] = []
     for dirpath, dirnames, filenames in os.walk(root):
         rel_dir = Path(dirpath).relative_to(root).as_posix()
