@@ -3165,7 +3165,7 @@ def _resolve_call(
         candidates = scoped.candidates
         same_file = [s for s in same_file if s in candidates]
     unwalked = candidates
-    walked, candidates, same_file = _walk_verdict(
+    walked, candidates, same_file, via_implementors = _walk_verdict(
         walk, call, caller, candidates, same_file, ctx
     )
     target = walked or _within_scope(
@@ -3192,6 +3192,12 @@ def _resolve_call(
                 call, target, file_imports, repo_stems, stars
             )
             or _java_out_of_scope(call, caller, target, file_imports, ctx)
+            # A base-typed receiver can still dispatch to an implementor
+            # no other file can name.
+            or (
+                not via_implementors
+                and _cpp_source_local_elsewhere(call, target, ctx)
+            )
         )
     ):
         external.setdefault((caller_id, call.text), set()).add(call.line)
@@ -9330,20 +9336,33 @@ def _walk_find_members(
     may still reach a member the walk can't see
     (``_walk_may_reach_more``), else ``[]``.
     """
+    return _walk_reached_members(result, name, ctx, implementors)[0]
+
+
+def _walk_reached_members(
+    result: WalkResult,
+    name: str,
+    ctx: _WalkCtx,
+    implementors: bool,
+) -> tuple[list[Symbol] | None, bool]:
+    """``_walk_find_members``, and whether the members came only from
+    the walked types' implementors (none of their own or inherited)."""
     found = _walk_members(result, name, ctx)
     if found:
-        return found
+        return found, False
     if _walk_derefs(result, ctx):
-        return None
+        return None, False
     found = _walk_members(result, name, ctx, loose=True)
     if not found:
         found = _walk_climbed_members(result, name, ctx)
+    via_implementors = False
     if not found and implementors:
         found = _walk_implementor_members(result, name, ctx)
+        via_implementors = bool(found)
     if not found and _walk_may_reach_more(result, name, ctx):
-        return None
+        return None, False
 
-    return found
+    return found, via_implementors
 
 
 def _walk_members(
@@ -9522,7 +9541,7 @@ def _walk_verdict(
     candidates: list[Symbol],
     same_file: list[Symbol],
     ctx: _WalkCtx,
-) -> tuple[Symbol | _Noise | None, list[Symbol], list[Symbol]]:
+) -> tuple[Symbol | _Noise | None, list[Symbol], list[Symbol], bool]:
     """Apply a walk to the ladder's inputs.
 
     ``typed``: see ``_walk_typed_verdict``. ``unknown`` on a
@@ -9533,21 +9552,27 @@ def _walk_verdict(
     (``_java_scope_verdict``).
 
     Returns:
-        ``(target, candidates, same_file)``: the target is a symbol, the
-        ``_NOISE`` sentinel for "external", or ``None`` for the ladder
-        to decide among the (possibly narrowed) candidates.
+        ``(target, candidates, same_file, via_implementors)``: the target
+        is a symbol, the ``_NOISE`` sentinel for "external", or ``None``
+        for the ladder to decide among the (possibly narrowed)
+        candidates. ``via_implementors`` says a typed walk reached the
+        members only through the walked types' implementors.
     """
     if walk.kind == "typed":
         return _walk_typed_verdict(walk, call, candidates, same_file, ctx)
     own = _walk_self_field_members(call, caller, ctx)
     if not own:
-        return _java_scope_verdict(call, caller, candidates, same_file, ctx)
+        return (
+            *_java_scope_verdict(call, caller, candidates, same_file, ctx),
+            False,
+        )
     ids = {m.id for m in own}
 
     return (
         None,
         [c for c in candidates if c.id not in ids],
         [s for s in same_file if s.id not in ids],
+        False,
     )
 
 
@@ -9557,7 +9582,7 @@ def _walk_typed_verdict(
     candidates: list[Symbol],
     same_file: list[Symbol],
     ctx: _WalkCtx,
-) -> tuple[Symbol | _Noise | None, list[Symbol], list[Symbol]]:
+) -> tuple[Symbol | _Noise | None, list[Symbol], list[Symbol], bool]:
     """A typed receiver's members decide the call.
 
     The members ``_walk_find_members`` reaches (an interface-typed
@@ -9570,11 +9595,11 @@ def _walk_typed_verdict(
     In Rust, a member in a crate the caller's crate can't reach is
     dropped first (``_rust_crate_unreachable``), as for a ladder pick.
     """
-    members = _walk_find_members(
+    members, via = _walk_reached_members(
         walk, call.name, ctx, implementors=not walk.type_name
     )
     if members is None:
-        return None, candidates, same_file
+        return None, candidates, same_file, False
     if call.path.endswith(".rs"):
         # A value can only exist in a crate that reaches its type's.
         members = [
@@ -9583,12 +9608,12 @@ def _walk_typed_verdict(
             if not _rust_crate_unreachable(call, m, ctx.index)
         ]
     if len(members) == 1:
-        return members[0], candidates, same_file
+        return members[0], candidates, same_file, via
     if members:
         ids = {m.id for m in members}
-        return None, members, [s for s in same_file if s.id in ids]
+        return None, members, [s for s in same_file if s.id in ids], via
 
-    return _NOISE, candidates, same_file
+    return _NOISE, candidates, same_file, False
 
 
 def _walk_implementor_members(
@@ -12409,6 +12434,11 @@ _CPP_PHANTOM_KEY = "::cpp-phantom::"
 # presence means the definition's arity is known, not just guessed
 # from a ``.cc`` definition that can't repeat its header's defaults.
 _CPP_DECLARED_KEY = "::cpp-declared::"
+# Reserved ``index`` namespace: ``_CPP_SOURCE_LOCAL_KEY + sym.id`` is
+# present when ``sym`` is a C/C++ class defined only in source files,
+# or a member of one defined in the member's own file
+# (``_index_cpp_source_locals``). Only that file can name it.
+_CPP_SOURCE_LOCAL_KEY = "::cpp-source-local::"
 
 # Reserved ``index`` namespaces for a JS/TS or Python construction
 # (``_constructed_by_count``). ``_OWN_CTOR_KEY + "path::Qualname"``
@@ -12490,6 +12520,7 @@ def _build_index(files: list[FileMap]) -> dict[str, list[Symbol]]:
         _index_cpp_file_using(fm, index)
         _index_cpp_file_scopes(fm, index)
     _index_cpp_declared(files, index)
+    _index_cpp_source_locals(files, index)
     _index_cpp_phantoms(files, index)
     _index_constructions(files, index)
     _index_supertypes(files, index)
@@ -12592,6 +12623,64 @@ def _index_cpp_file_scopes(
         index[_CPP_FILE_SCOPES_KEY + fm.path] = [
             _stand_in(scope) for scope in sorted(scopes)
         ]
+
+
+def _index_cpp_source_locals(
+    files: list[FileMap], index: dict[str, list[Symbol]]
+) -> None:
+    """File the C/C++ classes no header defines, and their members,
+    under ``_CPP_SOURCE_LOCAL_KEY``.
+
+    C++ names a class only in a translation unit that sees its
+    definition, and a class defined in a ``.cc`` file is seen by that
+    file alone (an unnamed namespace says so outright). A class with a
+    definition in any header is left out, so an out-of-line ``T::f`` in
+    ``t.cc`` for a ``T`` in ``t.h`` is not local. Two source files may
+    each hold a same-named class, so a member counts only when its own
+    file defines the class.
+    """
+    homes: dict[str, set[str]] = {}
+    for fm in files:
+        for sym in fm.symbols:
+            if _is_cpp_type(sym) and not _is_cpp_alias(sym):
+                homes.setdefault(sym.qualname, set()).add(sym.path)
+    for fm in files:
+        if fm.path.endswith(_CPP_HEADER_SUFFIXES):
+            continue
+        for sym in fm.symbols:
+            if sym.language in _CPP_FAMILY and _cpp_source_local(sym, homes):
+                index[_CPP_SOURCE_LOCAL_KEY + sym.id] = [sym]
+
+
+def _cpp_source_local(sym: Symbol, homes: dict[str, set[str]]) -> bool:
+    """Whether ``sym``, in a source file, is a class only source files
+    define, or a member of one its own file defines. ``homes`` maps each
+    C/C++ class qualname to the files defining it."""
+    if sym.kind in TYPE_KINDS:
+        owner = sym.qualname
+        if _is_cpp_alias(sym):
+            return False
+    elif "." in sym.qualname:
+        owner = sym.qualname.rsplit(".", 1)[0]
+    else:
+        return False
+    paths = homes.get(owner, ())
+
+    return sym.path in paths and not any(
+        p.endswith(_CPP_HEADER_SUFFIXES) for p in paths
+    )
+
+
+def _cpp_source_local_elsewhere(
+    call: RawCall, target: Symbol, ctx: _WalkCtx
+) -> bool:
+    """Whether a C/C++ ``call`` picked a class, or a member of one, that
+    only another source file can name (``_CPP_SOURCE_LOCAL_KEY``)."""
+    return (
+        target.path != call.path
+        and _site_language(call.path) in _CPP_FAMILY
+        and _CPP_SOURCE_LOCAL_KEY + target.id in ctx.index
+    )
 
 
 def _stand_in(name: str, path: str = "", qualname: str = "") -> Symbol:

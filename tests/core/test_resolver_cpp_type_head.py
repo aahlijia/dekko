@@ -116,7 +116,7 @@ def test_chain_after_a_type_head_is_left_to_the_ladder(
     graph = _graph(
         tmp_path,
         {
-            "lib/f.cc": (
+            "lib/f.h": (
                 "namespace tf {\n"
                 "class R {\n"
                 " public:\n"
@@ -138,8 +138,8 @@ def test_chain_after_a_type_head_is_left_to_the_ladder(
     # ``Run`` isn't written through a scope; the walk types the head's
     # return as it always has.
     assert _pairs(graph, _USE) == {
-        "lib/f.cc::tf.F.Make",
-        "lib/f.cc::tf.R.Run",
+        "lib/f.h::tf.F.Make",
+        "lib/f.h::tf.R.Run",
     }
 
 
@@ -147,11 +147,11 @@ def test_global_namespace_type_matches_by_qualname(tmp_path: Path) -> None:
     graph = _graph(
         tmp_path,
         {
-            "lib/f.cc": (
+            "lib/f.h": (
                 "class F {\n public:\n  static int Make() { return 1; }\n};\n"
             ),
             "lib/g.cc": _OTHERS,
             "u/user.cc": _user("  F::Make();"),
         },
     )
-    assert _pairs(graph, _USE) == {"lib/f.cc::F.Make"}
+    assert _pairs(graph, _USE) == {"lib/f.h::F.Make"}

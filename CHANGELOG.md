@@ -243,6 +243,18 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   `StaticColorScaleSet { .. }.try_into()` no longer land on the repo's
   one `try_into` (gpui's `ElementId`, on zed); they are external. A
   receiver typed as the repo type still reaches its method.
+- **A C/C++ class defined in a source file is that file's own.** Only
+  the file that defines a class can name it, so a call in another file
+  no longer lands on a member of a class some `.cc` file defines (with
+  or without an unnamed namespace), or constructs it: `type.
+  getElementType()` across tensorflow's MLIR code no longer reaches
+  `MlirTensor.getElementType`, and an xnnpack test's `shape_rng()`
+  lambda no longer reaches another test's. A class a header defines
+  keeps its callers, and a call through a base-typed receiver still
+  reaches an implementor a source file defines. An override in such a
+  class that was reached only by its name from another file loses that
+  caller until the receiver's type is read; `unused` lists it, and
+  `unused --dispatch` marks most of them as possible dispatch targets.
 
 ### Changed
 - **A clean `docs --stale` run says so.** It prints `dekko: no stale
