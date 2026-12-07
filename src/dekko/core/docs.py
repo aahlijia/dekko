@@ -9,6 +9,7 @@ such as "run" or "new" can't turn into links.
 """
 
 import bisect
+import itertools
 import posixpath
 import re
 from collections.abc import Callable
@@ -752,12 +753,45 @@ MIN_BARE_LENGTH = 4
 # Names too generic to read as a reference to this repo's code even
 # when the repo happens to define one: language builtins and ambient
 # globals the resolver already treats as noise, plus a few method names
-# every codebase has.
+# every codebase has. A bare ``main`` in a doc is almost always the
+# branch; a doc naming the entry point gives its file path.
 NOISE_NAMES = (
     resolver_mod.AMBIENT_GLOBAL_NAMES
     | resolver_mod.BUILTIN_METHOD_NAMES
-    | frozenset({"clone", "iter_mut"})
+    | frozenset({"clone", "iter_mut", "main"})
 )
+
+# A bare name of only lowercase letters reads as a word first
+# (``provider``, ``name``): a setting, a field or a command as often as
+# this repo's symbol.
+_PLAIN_WORD_RE = re.compile(r"[a-z]+")
+
+# A capital right after a lowercase letter or digit (``addListeners``,
+# ``ErrorPage``): only code is spelled that way, so such a member name
+# may bind on its own; ``vim_mode`` or ``Value`` may not.
+_COMPOUND_RE = re.compile(r"[a-z0-9][A-Z]")
+
+# Standard library type and trait names: a doc naming one means the
+# language's own type, not a repo look-alike (a listing's
+# ``type Result<T>``), unless its section names that file too.
+STD_TYPE_NAMES = frozenset(
+    {
+        # Rust prelude and std.
+        "Option", "Result", "Vec", "String", "Box", "Rc", "Arc",
+        "Cell", "RefCell", "Mutex", "RwLock", "HashMap", "HashSet",
+        "BTreeMap", "BTreeSet", "VecDeque", "Path", "PathBuf",
+        "Iterator", "IntoIterator", "Clone", "Copy", "Default", "Debug",
+        "Display", "Drop", "PartialEq", "PartialOrd", "Hash", "From",
+        "Into", "TryFrom", "TryInto", "AsRef", "AsMut", "Deref",
+        "DerefMut", "FnMut", "FnOnce", "Send", "Sync", "Sized",
+        "ToString", "ToOwned", "Future", "Error",
+        # Java and Python.
+        "Object", "Integer", "Long", "Boolean", "Double", "Float",
+        "List", "Optional", "Collection", "Iterable", "Class", "Thread",
+        "Runnable", "Exception", "RuntimeException", "Override",
+        "Enum", "Dict", "Tuple",
+    }
+)  # fmt: skip
 
 # Members every type has through the language itself (``Foo.class``,
 # ``Foo.prototype``), never a missing member.
@@ -927,11 +961,56 @@ def resolve_docs(
         root, sections, doc_paths, anchor_ids, routes
     )
     index = DocIndex(sections=list(sections))
-    for at, (section, group) in enumerate(zip(sections, candidates)):
-        for cand in group:
-            if not _resolve_doc_link(docs, at, section.path, cand, index):
-                _resolve_one(tables, at, section.path, cand, index)
+    for _, run in itertools.groupby(
+        range(len(sections)), key=lambda at: sections[at].path
+    ):
+        _resolve_doc(tables, docs, sections, candidates, list(run), index)
     return index
+
+
+def _resolve_doc(
+    t: _Tables,
+    docs: doc_edges.DocTargets,
+    sections: list[DocSection],
+    candidates: list[list[Candidate]],
+    ats: list[int],
+    index: DocIndex,
+) -> None:
+    """One doc's references, bare names last: whether a bare name may
+    bind depends on which files its section's other references name."""
+    first = len(index.links)
+    bare: list[tuple[int, Candidate]] = []
+    for at in ats:
+        doc = sections[at].path
+        for cand in candidates[at]:
+            if _resolve_doc_link(docs, at, doc, cand, index):
+                continue
+            if cand.shape == "bare":
+                bare.append((at, cand))
+            else:
+                _resolve_one(t, at, doc, cand, index)
+    if not bare:
+        return
+    linked = _linked_files(t, index.links[first:])
+    for at, cand in bare:
+        _resolve_one(
+            t, at, sections[at].path, cand, index, linked.get(at, set())
+        )
+    index.links[first:] = sorted(
+        index.links[first:], key=lambda link: (link.section, link.line)
+    )
+
+
+def _linked_files(t: _Tables, links: list[DocLink]) -> dict[int, set[str]]:
+    """Each section → the files its unambiguous references land in."""
+    out: dict[int, set[str]] = {}
+    for link in links:
+        if link.tier != AMBIGUOUS:
+            path = link.target
+            if path not in t.paths:
+                path = path.split("::", 1)[0]
+            out.setdefault(link.section, set()).add(path)
+    return out
 
 
 _DOC_ONLY_KINDS = frozenset({"wiki", "route"})
@@ -1020,7 +1099,12 @@ def _suffixes(
 
 
 def _resolve_one(
-    t: _Tables, at: int, doc: str, cand: Candidate, index: DocIndex
+    t: _Tables,
+    at: int,
+    doc: str,
+    cand: Candidate,
+    index: DocIndex,
+    linked: set[str] | None = None,
 ) -> None:
     # Test fixtures define throwaway names (``Point.new``, ``lib.rs``)
     # that docs elsewhere use for other projects' code, so only a doc
@@ -1032,7 +1116,7 @@ def _resolve_one(
     elif cand.shape == "qualified":
         _resolve_qualified(t, at, cand, index, scope)
     else:
-        _resolve_bare(t, at, cand, index, scope)
+        _resolve_bare(t, at, cand, index, scope, linked or set())
 
 
 @dataclass(frozen=True)
@@ -1419,10 +1503,69 @@ def _known_type(t: _Tables, parts: list[str], scope: _Scope) -> Symbol | None:
 
 
 def _resolve_bare(
-    t: _Tables, at: int, cand: Candidate, index: DocIndex, scope: _Scope
+    t: _Tables,
+    at: int,
+    cand: Candidate,
+    index: DocIndex,
+    scope: _Scope,
+    linked: set[str],
 ) -> None:
+    """A bare name binds to the symbols that carry it in a file its
+    section names elsewhere, or else only when some home is one the
+    name alone can stand for."""
     name = cand.text
     if len(name) < MIN_BARE_LENGTH or name in NOISE_NAMES:
         return
-    symbols = scope.symbols(t.by_name.get(name, []))
-    _emit(index, at, cand, [s.id for s in symbols], INFERRED)
+    symbols = _without_own_constructors(
+        t, scope.symbols(t.by_name.get(name, []))
+    )
+    if len(symbols) > MAX_CANDIDATES:
+        return
+    named = [s for s in symbols if s.path in linked]
+    if named:
+        _emit(index, at, cand, [s.id for s in named], INFERRED)
+    elif any(not _needs_support(t, s, name) for s in symbols):
+        # A rival home that needs support keeps the row ambiguous
+        # rather than leaving the free one as a sure pick.
+        _emit(index, at, cand, [s.id for s in symbols], INFERRED)
+
+
+def _without_own_constructors(
+    t: _Tables, symbols: list[Symbol]
+) -> list[Symbol]:
+    """``ErrorPage`` names the class, not also each of its constructors."""
+    ctors = {
+        c.id
+        for s in symbols
+        if s.kind in TYPE_KINDS
+        for c in resolver_mod.constructors_of(s, t.by_name)
+    }
+    return [s for s in symbols if s.id not in ctors]
+
+
+def _needs_support(t: _Tables, sym: Symbol, name: str) -> bool:
+    """Whether a bare name is too weak, on its own, to mean ``sym``.
+
+    A plain lowercase word is as likely a setting, a field or a command;
+    a member is reached through its owner, which a bare name doesn't
+    give, unless only code could be spelled like it; a module-private
+    variable is one file's detail; a standard type name means the
+    language's own type.
+    """
+    return (
+        _PLAIN_WORD_RE.fullmatch(name) is not None
+        or name in STD_TYPE_NAMES
+        or (sym.kind == "variable" and not sym.exported)
+        or (_COMPOUND_RE.search(name) is None and _is_member(t, sym))
+    )
+
+
+def _is_member(t: _Tables, sym: Symbol) -> bool:
+    """A method, or a symbol nested in another symbol of its file."""
+    if sym.kind == "method":
+        return True
+    owner = sym.qualname.replace("::", ".").rpartition(".")[0]
+    return bool(owner) and any(
+        s.qualname.replace("::", ".") == owner
+        for s in t.symbols_in.get(sym.path, [])
+    )

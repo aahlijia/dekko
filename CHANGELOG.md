@@ -71,6 +71,19 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   Symbol ids under such namespaces change from `a::b.X` to `a.b.X`, so
   notes anchored to the old ids need re-anchoring.
 
+### Changed
+- **Bare names in docs link only on evidence.** A name in inline code
+  with no path or owner (`` `provider` ``, `` `Result` ``,
+  `` `vim_mode` ``) used to link to any repo symbol of that name, so
+  ordinary words, settings keys and standard types read as references.
+  Now a plain lowercase word, a standard library type name, a member
+  whose name isn't compound (`tab_size`, unlike `addListeners`) or a
+  non-exported variable links only when the same section also names
+  the symbol's file, and then to the symbol in that file. A class's own
+  constructors no longer count as extra homes, so a Java class with
+  several constructors links as one class. A bare `main` never links.
+  On one line, a bare name now sorts after a path in the map.
+
 ## [1.13.0] - 2026-11-19
 
 ### Added

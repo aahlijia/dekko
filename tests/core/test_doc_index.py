@@ -372,7 +372,7 @@ def _repo(tmp_path: Path) -> list[FileMap]:
         FileMap(
             "src/pkg/walker.py",
             "python",
-            symbols=[_sym("src/pkg/walker.py", "discover", 5, 30)],
+            symbols=[_sym("src/pkg/walker.py", "discoverFiles", 5, 30)],
         ),
         FileMap(
             "src/pkg/index.py",
@@ -390,8 +390,8 @@ def _repo(tmp_path: Path) -> list[FileMap]:
             "python",
             symbols=[
                 _sym("src/pkg/other.py", "Config.save", 1, 5, "method"),
-                _sym("src/pkg/other.py", "render", 6, 8),
-                _sym("src/pkg/other.py", "render", 9, 12, suffix="#2"),
+                _sym("src/pkg/other.py", "renderRow", 6, 8),
+                _sym("src/pkg/other.py", "renderRow", 9, 12, suffix="#2"),
             ],
         ),
         FileMap("src/pkg/__init__.py", "python"),
@@ -444,20 +444,30 @@ def test_a_partial_path_matches_a_unique_suffix(tmp_path: Path) -> None:
 
 
 def test_qualified_names(tmp_path: Path) -> None:
-    text = "# S\n`MapIndex.load` and `pkg.walker.discover` and `pkg.index`\n"
+    text = (
+        "# S\n`MapIndex.load` and `pkg.walker.discoverFiles` and `pkg.index`\n"
+    )
 
     assert _links(_resolve(tmp_path, text)) == {
         ("MapIndex.load", "EXTRACTED", "src/pkg/index.py::MapIndex.load"),
-        ("pkg.walker.discover", "EXTRACTED", "src/pkg/walker.py::discover"),
+        (
+            "pkg.walker.discoverFiles",
+            "EXTRACTED",
+            "src/pkg/walker.py::discoverFiles",
+        ),
         ("pkg.index", "EXTRACTED", "src/pkg/index.py"),
     }
 
 
 def test_a_module_qualified_function(tmp_path: Path) -> None:
-    index = _resolve(tmp_path, "# S\n```\nwalker.discover(root)\n```\n")
+    index = _resolve(tmp_path, "# S\n```\nwalker.discoverFiles(root)\n```\n")
 
     assert _links(index) == {
-        ("walker.discover", "INFERRED", "src/pkg/walker.py::discover")
+        (
+            "walker.discoverFiles",
+            "INFERRED",
+            "src/pkg/walker.py::discoverFiles",
+        )
     }
 
 
@@ -473,17 +483,17 @@ def test_a_qualified_name_with_two_homes_is_ambiguous(tmp_path: Path) -> None:
 
 
 def test_an_overload_family_is_ambiguous(tmp_path: Path) -> None:
-    (link,) = _resolve(tmp_path, "# S\n`render`\n").links
+    (link,) = _resolve(tmp_path, "# S\n`renderRow`\n").links
 
     assert link.tier == "AMBIGUOUS"
     assert len(link.candidates) == 2
 
 
 def test_bare_names(tmp_path: Path) -> None:
-    text = "# S\n`discover` and `run` and `MapIndex` and `missing_name`\n"
+    text = "# S\n`discoverFiles` and `run` and `MapIndex` and `missing_name`\n"
 
     assert _links(_resolve(tmp_path, text)) == {
-        ("discover", "INFERRED", "src/pkg/walker.py::discover"),
+        ("discoverFiles", "INFERRED", "src/pkg/walker.py::discoverFiles"),
         ("MapIndex", "INFERRED", "src/pkg/index.py::MapIndex"),
     }
 
@@ -535,11 +545,128 @@ def test_unknown_and_non_code_targets_are_not_links(tmp_path: Path) -> None:
 
 
 def test_links_record_their_section(tmp_path: Path) -> None:
-    index = _resolve(tmp_path, "# A\n`discover`\n# B\n`MapIndex.load`\n")
+    index = _resolve(tmp_path, "# A\n`discoverFiles`\n# B\n`MapIndex.load`\n")
 
     assert [(link.section, link.line) for link in index.links] == [
         (0, 2),
         (1, 4),
+    ]
+
+
+def _resolve_with(tmp_path: Path, extra: list[Symbol], text: str) -> DocIndex:
+    """``_repo`` plus ``extra`` symbols, each in its own path's file."""
+    tmp_path.mkdir(exist_ok=True)
+    files = _repo(tmp_path)
+    by_path = {fm.path: fm for fm in files}
+    for sym in extra:
+        if sym.path not in by_path:
+            by_path[sym.path] = FileMap(sym.path, sym.language)
+            files.append(by_path[sym.path])
+        by_path[sym.path].symbols.append(sym)
+    sections, cands = parse_doc("docs/guide.md", text)
+    return resolve_docs(tmp_path, sections, cands, files, ["docs/guide.md"])
+
+
+def test_a_plain_word_binds_only_beside_its_file(tmp_path: Path) -> None:
+    word = [_sym("src/pkg/walker.py", "harvest", 31, 35)]
+
+    alone = _resolve_with(tmp_path / "a", word, "# S\n`harvest`\n")
+    named = _resolve_with(
+        tmp_path / "b", word, "# S\n`harvest` in `src/pkg/walker.py`\n"
+    )
+
+    assert alone.links == []
+    assert ("harvest", "INFERRED", "src/pkg/walker.py::harvest") in _links(
+        named
+    )
+
+
+def test_support_comes_from_the_section_not_the_doc(tmp_path: Path) -> None:
+    word = [_sym("src/pkg/walker.py", "harvest", 31, 35)]
+    text = "# A\n`src/pkg/walker.py`\n# B\n`harvest`\n"
+
+    index = _resolve_with(tmp_path, word, text)
+
+    assert [link.text for link in index.links] == ["src/pkg/walker.py"]
+
+
+def test_a_snake_member_needs_support_a_compound_one_does_not(
+    tmp_path: Path,
+) -> None:
+    extra = [
+        _sym("src/pkg/other.py", "Panel", 13, 19, "class"),
+        _sym("src/pkg/other.py", "Panel.tab_width", 14, 15, "method"),
+        _sym("src/pkg/other.py", "Panel.addHooks", 16, 17, "method"),
+    ]
+
+    index = _resolve_with(tmp_path, extra, "# S\n`tab_width` `addHooks`\n")
+
+    assert _links(index) == {
+        ("addHooks", "INFERRED", "src/pkg/other.py::Panel.addHooks")
+    }
+
+
+def test_a_private_variable_needs_support(tmp_path: Path) -> None:
+    hidden = _sym("src/pkg/other.py", "hiddenLimit", 13, 13, "variable")
+    shared = _sym("src/pkg/other.py", "sharedLimit", 14, 14, "variable")
+    shared.exported = True
+
+    index = _resolve_with(
+        tmp_path, [hidden, shared], "# S\n`hiddenLimit` `sharedLimit`\n"
+    )
+
+    assert _links(index) == {
+        ("sharedLimit", "INFERRED", "src/pkg/other.py::sharedLimit")
+    }
+
+
+def test_a_standard_type_name_needs_support(tmp_path: Path) -> None:
+    result = [_sym("src/pkg/other.py", "Result", 13, 14, "class")]
+
+    alone = _resolve_with(tmp_path / "a", result, "# S\n`Result`\n")
+    named = _resolve_with(
+        tmp_path / "b", result, "# S\n`Result` from `src/pkg/other.py`\n"
+    )
+
+    assert alone.links == []
+    assert ("Result", "INFERRED", "src/pkg/other.py::Result") in _links(named)
+
+
+def test_a_class_and_its_constructors_are_one_home(tmp_path: Path) -> None:
+    extra = [
+        _sym("src/pkg/Shelf.java", "Shelf", 1, 20, "class"),
+        _sym("src/pkg/Shelf.java", "Shelf.Shelf", 2, 4, "method"),
+        _sym("src/pkg/Shelf.java", "Shelf.Shelf", 5, 8, "method", "#2"),
+    ]
+
+    index = _resolve_with(tmp_path, extra, "# S\n`Shelf`\n")
+
+    assert _links(index) == {
+        ("Shelf", "INFERRED", "src/pkg/Shelf.java::Shelf")
+    }
+
+
+def test_a_free_home_does_not_narrow_past_rivals(tmp_path: Path) -> None:
+    extra = [
+        _sym("src/pkg/other.py", "fetchRows", 13, 14),
+        _sym("src/pkg/walker.py", "fetchRows", 31, 31, "variable"),
+    ]
+
+    (link,) = _resolve_with(tmp_path, extra, "# S\n`fetchRows`\n").links
+
+    assert link.tier == "AMBIGUOUS"
+    assert len(link.candidates) == 2
+
+
+def test_a_bare_name_sorts_after_a_path_on_its_line(tmp_path: Path) -> None:
+    text = "# A\n`discoverFiles` `src/pkg/index.py`\n# B\n`MapIndex.load`\n"
+
+    index = _resolve(tmp_path, text)
+
+    assert [(link.section, link.text) for link in index.links] == [
+        (0, "src/pkg/index.py"),
+        (0, "discoverFiles"),
+        (1, "MapIndex.load"),
     ]
 
 
@@ -961,8 +1088,8 @@ def test_a_one_word_module_head_in_a_code_block_is_inferred(
     tmp_path: Path,
 ) -> None:
     text = (
-        "# S\n```python\nvalue = walker.discover(root)\n```\n"
-        "`walker.discover`\n"
+        "# S\n```python\nvalue = walker.discoverFiles(root)\n```\n"
+        "`walker.discoverFiles`\n"
     )
 
     index = _resolve(tmp_path, text)
