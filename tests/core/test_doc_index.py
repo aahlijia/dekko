@@ -979,24 +979,65 @@ def test_an_extensionless_link_is_a_site_route(tmp_path: Path) -> None:
     assert index.dangling == []
 
 
-def test_a_member_of_a_type_named_in_two_places_is_inferred(
-    tmp_path: Path,
-) -> None:
+def _two_interpreters(tmp_path: Path, inherits: bool) -> DocIndex:
+    """Two ``Interpreter`` types; only the first defines ``resize``."""
     files = _repo(tmp_path)
     files[2].symbols += [
         _sym("src/pkg/other.py", "Interpreter", 13, 18, "class"),
         _sym("src/pkg/other.py", "Interpreter.resize", 14, 15, "method"),
     ]
-    files[0].symbols.append(
-        _sym("src/pkg/walker.py", "Interpreter", 31, 39, "class")
-    )
+    other = _sym("src/pkg/walker.py", "Interpreter", 31, 39, "class")
+    files[0].symbols.append(other)
+    if inherits:
+        files[0].heritage.append(
+            RawHeritage(
+                subtype_id=other.id,
+                path="src/pkg/walker.py",
+                text="Base",
+                name="Base",
+            )
+        )
     sections, cands = parse_doc("a.md", "# S\n`Interpreter.resize`\n")
+    return resolve_docs(tmp_path, sections, cands, files, ["a.md"])
 
-    index = resolve_docs(tmp_path, sections, cands, files, ["a.md"])
+
+def test_a_member_of_a_type_named_in_two_places_is_inferred(
+    tmp_path: Path,
+) -> None:
+    index = _two_interpreters(tmp_path, inherits=True)
 
     assert [(x.text, x.tier) for x in index.links] == [
         ("Interpreter.resize", "INFERRED")
     ]
+
+
+def test_a_namesake_type_that_cannot_inherit_keeps_it_extracted(
+    tmp_path: Path,
+) -> None:
+    index = _two_interpreters(tmp_path, inherits=False)
+
+    assert [(x.text, x.tier) for x in index.links] == [
+        ("Interpreter.resize", "EXTRACTED")
+    ]
+
+
+def test_a_python_subpackage_import_name_is_inferred(tmp_path: Path) -> None:
+    files = _repo(tmp_path)
+    for rel in ("top/__init__.py", "top/sub/__init__.py", "top/sub/mod.py"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("x = 1\n")
+        files.append(FileMap(rel, "python"))
+    files[-1].symbols.append(_sym("top/sub/mod.py", "fold_rows", 1, 1))
+    text = "# S\n`sub.mod.fold_rows` `top.sub.mod.fold_rows` `mod.fold_rows`\n"
+    sections, cands = parse_doc("a.md", text)
+
+    index = resolve_docs(tmp_path, sections, cands, files, ["a.md"])
+
+    assert {(x.text, x.tier) for x in index.links} == {
+        ("sub.mod.fold_rows", "INFERRED"),
+        ("top.sub.mod.fold_rows", "EXTRACTED"),
+        ("mod.fold_rows", "EXTRACTED"),
+    }
 
 
 def test_line_checks_need_an_exact_link_or_inline_path(tmp_path: Path) -> None:

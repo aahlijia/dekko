@@ -90,6 +90,14 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   `query docs`, a row lists only the references at its own tier, and
   docs under a hidden folder (`.github/`, `.agents/`) rank after the
   other docs of their tier.
+- **Qualified names in docs get the right tier more often.**
+  `Rectangle::square` stays `EXTRACTED` when another `Rectangle` in the
+  repo has no supertype and no `square`, since that one can't hold the
+  member. A dotted Python name that starts at a package nested inside
+  another package (`keras.utils` in a repo that vendors
+  `tensorflow/python/keras/`) is now `INFERRED`: a separately installed
+  project can share that import name. A short module name such as
+  `resolver.link` stays `EXTRACTED`.
 
 ## [1.13.0] - 2026-11-19
 

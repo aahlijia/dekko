@@ -1384,16 +1384,16 @@ def _resolve_qualified(
     parts = key.split(".")
     modules = scope.paths(t.modules.get("/".join(parts), []))
     if modules:
-        langs = [t.languages.get(p, "") for p in modules]
-        _emit(index, at, cand, modules, _module_tier(cand.text, langs))
+        tier = _module_tier(t, cand.text, modules, len(parts))
+        _emit(index, at, cand, modules, tier)
         return
     members, one_module, head = _module_members(t, parts, scope)
     if members:
-        langs = [s.language for s in members]
+        paths = [s.path for s in members]
         # In a code block a one-word head is far more often a local
         # variable (``cache.get(k)``) than a module.
         guess = not one_module or (cand.kind == "fence" and head == 1)
-        tier = INFERRED if guess else _module_tier(cand.text, langs)
+        tier = INFERRED if guess else _module_tier(t, cand.text, paths, head)
         _emit(index, at, cand, [s.id for s in members], tier)
         return
     owner = _known_type(t, parts, scope)
@@ -1418,18 +1418,32 @@ def _owner_is_unique(t: _Tables, key: str, text: str, scope: _Scope) -> bool:
     namespace ``data`` happens to hold a ``shape``. A ``::`` path is
     written through namespaces on purpose and needs no type.
     """
-    owner = key.rsplit(".", 1)[0]
+    owner, _, member = key.rpartition(".")
     types = [
         s
         for s in scope.symbols(_symbols_named(t, owner))
         if s.kind in TYPE_KINDS
     ]
     if len(types) > 1:
-        return False
+        # A same-named type with no supertype can't get the member by
+        # inheritance, so only the ones that could hold it count.
+        types = [
+            s for s in types if s.id in t.subtypes or _defines(t, s, member)
+        ]
+        if len(types) != 1:
+            return False
     if types or "::" in text:
         return True
     modules = scope.paths(t.modules.get(owner.replace(".", "/"), []))
     return len(modules) == 1
+
+
+def _defines(t: _Tables, owner: Symbol, member: str) -> bool:
+    qualname = f"{owner.qualname}.{member}".replace("::", ".")
+    return any(
+        s.qualname.replace("::", ".") == qualname
+        for s in t.symbols_in.get(owner.path, [])
+    )
 
 
 def _could_be_a_member(t: _Tables, owner: Symbol, name: str) -> bool:
@@ -1449,15 +1463,38 @@ def _could_be_a_member(t: _Tables, owner: Symbol, name: str) -> bool:
     return not resolver_mod.is_guarded_method_name(name, owner.path)
 
 
-def _module_tier(text: str, languages: list[str]) -> str:
+def _module_tier(t: _Tables, text: str, paths: list[str], written: int) -> str:
     """EXTRACTED when the reference spells the module path the way the
     target's language does (``a::b`` in Rust, ``a.b`` in Python);
-    a settings key like ``panel.option`` landing on Rust is a guess."""
+    a settings key like ``panel.option`` landing on Rust is a guess.
+
+    A Python path that starts at a package nested in another one
+    (``keras.saving`` for ``tensorflow/python/keras/saving``) is that
+    package's own import name, which another project may have; a
+    short module name (``resolver.link``) is the repo's shorthand.
+    """
     colon = "::" in text
     fits = all(
-        (_family(lang) in _COLON_FAMILIES) == colon for lang in languages
+        (_family(t.languages.get(p, "")) in _COLON_FAMILIES) == colon
+        for p in paths
     )
-    return EXTRACTED if fits else INFERRED
+    borrowed = any(
+        t.languages.get(p) == "python" and _starts_in_subpackage(t, p, written)
+        for p in paths
+    )
+    return EXTRACTED if fits and not borrowed else INFERRED
+
+
+def _starts_in_subpackage(t: _Tables, path: str, written: int) -> bool:
+    """Whether the last ``written`` segments of ``path``'s module start
+    at a package folder that sits inside another package."""
+    parts = _module_of(path).split("/")
+    first = len(parts) - written
+    if first < 1:
+        return False
+    package = "/".join(parts[: first + 1]) + "/__init__.py"
+    parent = "/".join(parts[:first]) + "/__init__.py"
+    return package in t.paths and parent in t.paths
 
 
 def _module_members(

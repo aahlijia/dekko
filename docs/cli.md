@@ -2024,8 +2024,8 @@ Every match has a tier:
 
 | Tier | What matched |
 |---|---|
-| `EXTRACTED` | A path that exists. A `path:LINE` reference (it points at the innermost symbol holding that line). A qualified name (`MapIndex.without_tests`, `tsl::Status`) or dotted module path (`dekko.analysis.trace`) with exactly one home. A field of a known type. |
-| `INFERRED` | A bare name in inline code (`generateBones`) with one home, at least 4 characters long and not a common builtin. A plain lowercase word (`provider`), a standard type name (`Result`), a member whose name isn't compound (`tab_size`, not `addListeners`) or a non-exported variable binds only in a section that also names its file, and there it picks the home in that file. A file name with no folder (`walker.py`) that only one file has. |
+| `EXTRACTED` | A path that exists. A `path:LINE` reference (it points at the innermost symbol holding that line). A qualified name (`MapIndex.without_tests`, `tsl::Status`) or dotted module path (`dekko.analysis.trace`) with exactly one home. A member of a type whose namesakes elsewhere can't inherit it (they have no supertype and don't define it). A field of a known type. |
+| `INFERRED` | A bare name in inline code (`generateBones`) with one home, at least 4 characters long and not a common builtin. A plain lowercase word (`provider`), a standard type name (`Result`), a member whose name isn't compound (`tab_size`, not `addListeners`) or a non-exported variable binds only in a section that also names its file, and there it picks the home in that file. A file name with no folder (`walker.py`) that only one file has. A member of a type named in two places that could both hold it. A dotted Python name that starts at a package nested in another package (`keras.utils` for `tensorflow/python/keras/utils`), since a separately installed project can share that import name. |
 | `AMBIGUOUS` | 2 to 5 possible homes. dekko lists them and picks none. A name with more than 5 is dropped as noise. |
 
 `query docs` lists `EXTRACTED` sections first, then `INFERRED`, then
