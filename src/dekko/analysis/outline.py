@@ -22,13 +22,12 @@ from dekko.core import languages
 from dekko.render.mapfile import MapIndex
 from dekko.core.model import TYPE_KINDS, Symbol
 from dekko.analysis.query import NO_ROW_LIMIT, paths_matching
-from dekko.source import read_lines, unmapped_reason
+from dekko.source import read_lines, repo_path, unmapped_reason
 from dekko.textutil import (
     Meter,
     estimate_tokens,
     fit_to_budget,
     oneline,
-    strip_dot_slash,
 )
 
 EXIT_OK = 0
@@ -467,7 +466,7 @@ def run(
     Returns:
         Process exit code.
     """
-    target = strip_dot_slash(target)
+    target = repo_path(root or index.root_dir, target)
     matches = paths_matching(index, target)
     if len(matches) > 1:
         print(f"dekko: '{target}' is ambiguous; candidates:", file=sys.stderr)

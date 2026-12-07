@@ -30,6 +30,17 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   `git add -f .dekko/.staleignore` once.
 
 ### Fixed
+- **Absolute and untidy paths name the file.** `outline`, `query`,
+  `context`, `deps`, `communities`, the doc commands and the MCP tools
+  now accept an absolute path inside the repo (as Read and Grep print
+  it), `pkg//x.go`, `pkg/./x.go` and `a/../x.go`; `./x` and `../x`
+  count from the working directory when that is inside the repo. Before,
+  each of these was a miss.
+- **Paths outside the repository are never probed.** A miss on
+  `/etc/passwd`, `~/.ssh` or `../../x` used to say whether the path
+  existed; it now says `outside the repository at <root>`, the same
+  either way, and a symlink that leads out of the repo gets a plain
+  miss.
 - **Release-note folders count as changelogs.** A doc under a folder
   named like a changelog (`Release notes/v0.5.0.md`, `releases/2024.md`)
   is now skipped by `docs --stale` unless `--all` is given, and ranks

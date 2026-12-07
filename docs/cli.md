@@ -1999,7 +1999,13 @@ dekko query cohesion src/app/big_module.py --json
 ```
 
 `FILE` is matched the same way as `query file`: exact repo-relative
-path, or any unambiguous trailing path suffix. Symbols with no call or
+path, or any unambiguous trailing path suffix. Every command that
+takes a file, folder or doc path also accepts an absolute path inside
+the repo, tidies `//`, `/./` and `a/../`, and reads `./x` and `../x`
+from the working directory when that is inside the repo, as a shell
+would. A path outside the repo is never looked up: the miss says
+`outside the repository at <root>` whether or not it exists, and a
+symlink that leads out of the repo gets a plain miss. Symbols with no call or
 reference to anything else in the file are listed separately as
 `isolated`. Two tight groups joined by a single call come out as two
 groups. Every run prints this note, in text and JSON, and no

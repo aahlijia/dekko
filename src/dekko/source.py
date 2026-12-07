@@ -5,6 +5,8 @@ source inlining, outline size estimates). Reads never raise: an
 unreadable file yields empty content so callers degrade gracefully.
 """
 
+import os
+import posixpath
 from pathlib import Path
 
 from dekko.core import languages
@@ -28,6 +30,65 @@ def read_lines(root: Path, rel: str) -> list[str]:
     return text.splitlines()
 
 
+def repo_path(root: Path | None, text: str) -> str:
+    """A typed path as the map spells it: repo-relative POSIX.
+
+    Agents copy absolute paths from Read and Grep, and shells add
+    ``./`` or doubled slashes; all must name the same mapped file. A
+    path that starts with ``./`` or ``../``, or is ``.``, is read from
+    the working directory when that lies inside ``root``, as a shell
+    would. A path that leaves ``root`` comes back absolute or with a
+    leading ``..``, and so matches nothing in the map.
+
+    Args:
+        root: The repository root (resolved), or ``None`` when unknown.
+        text: A path or trailing path suffix, as typed.
+
+    Returns:
+        The normalized path; ``.`` for the root itself.
+    """
+    if not text:
+        return text
+    if root is not None and (
+        text == "." or text.startswith(("./", "../")) or text == ".."
+    ):
+        cwd = Path.cwd().resolve()
+        if cwd != root and cwd.is_relative_to(root):
+            text = os.path.join(cwd, text)
+    if root is not None and os.path.isabs(text):
+        rel = _relative_to(root, text)
+        if rel is None:
+            return posixpath.normpath(text)
+        text = rel
+    return posixpath.normpath(text)
+
+
+def _relative_to(root: Path, text: str) -> str | None:
+    """``text`` (absolute) relative to ``root``, or ``None`` outside it.
+
+    Compared as typed first, then with symlinks resolved, since either
+    side may be spelled through a link (``/tmp`` is ``/private/tmp`` on
+    macOS).
+    """
+    path = Path(posixpath.normpath(text))
+    for candidate in (path, path.resolve()):
+        if candidate.is_relative_to(root):
+            return candidate.relative_to(root).as_posix() or "."
+    return None
+
+
+def outside_root(rel: str) -> bool:
+    """Whether a ``repo_path`` result names a place outside the root."""
+    return os.path.isabs(rel) or rel == ".." or rel.startswith("../")
+
+
+def inside_root(root: Path, rel: str) -> bool:
+    """Whether ``root / rel``, links followed, stays inside ``root``."""
+    if outside_root(rel):
+        return False
+    return (root / rel).resolve().is_relative_to(root.resolve())
+
+
 def unmapped_reason(
     root: Path | None, target: str, provenance: dict | None
 ) -> str | None:
@@ -39,7 +100,7 @@ def unmapped_reason(
 
     Args:
         root: Repository root, or ``None`` when the caller has none.
-        target: The repo-relative path as typed (``./`` already gone).
+        target: The path from ``repo_path``.
         provenance: The map's provenance, for its size-cap list.
 
     Returns:
@@ -47,6 +108,12 @@ def unmapped_reason(
         the path doesn't exist (or there is no root to look in).
     """
     if root is None or not target:
+        return None
+    if outside_root(target):
+        return f"outside the repository at {root}"
+    if not inside_root(root, target):
+        # A link out of the repository: never say whether its target
+        # exists.
         return None
     path = root / target
     if path.is_dir():

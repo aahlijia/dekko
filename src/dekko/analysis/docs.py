@@ -24,6 +24,7 @@ from dekko.core.docs import (
 from dekko.render.mapfile import MapIndex
 from dekko.storage.cache import CACHE_DIR, STALEIGNORE_FILE
 from dekko.textutil import fit_to_budget
+from dekko.source import repo_path
 
 _TIER_RANK = {EXTRACTED: 0, INFERRED: 1, AMBIGUOUS: 2}
 
@@ -160,7 +161,7 @@ def doc_paths(index: MapIndex) -> list[str]:
 
 def match_doc(index: MapIndex, doc: str) -> list[str]:
     """Indexed docs equal to ``doc`` or ending in ``/doc``."""
-    doc = doc.removeprefix("./")
+    doc = repo_path(index.root_dir, doc)
     known = doc_paths(index)
     if doc in known:
         return [doc]

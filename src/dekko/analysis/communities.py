@@ -16,7 +16,8 @@ from dekko.analysis import docs as docs_mod
 from dekko.classify import is_test_path
 from dekko.core.model import Symbol
 from dekko.render.mapfile import MapIndex, path_of, prod_id
-from dekko.textutil import fit_to_budget, strip_dot_slash
+from dekko.source import repo_path
+from dekko.textutil import fit_to_budget
 
 Edges = dict[tuple[str, str], int]
 _Weights = dict[str, dict[str, int]]
@@ -922,7 +923,7 @@ def _target_file(
     # Imported here: query imports this module for ``cohesion``.
     from dekko.analysis import query
 
-    path = strip_dot_slash(target)
+    path = repo_path(index.root_dir, target)
     if path in index.languages_by_path:
         return path, []
     match, candidates = query.resolve_target(index, target)

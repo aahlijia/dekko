@@ -31,7 +31,7 @@ from dekko.render.mapfile import (
 )
 from dekko.analysis import docs as docs_mod
 from dekko.core import languages
-from dekko.source import unmapped_reason
+from dekko.source import repo_path, unmapped_reason
 from dekko.core.model import (
     TYPE_KINDS,
     CatchSite,
@@ -169,7 +169,7 @@ def paths_matching(
             ``deps.py``'s ``_run_file``.
     """
     universe = index.symbols_by_path if pool is None else pool
-    path = strip_dot_slash(path)
+    path = repo_path(index.root_dir, path)
     if path in universe:
         return [path]
     suffix = "/" + path
@@ -4136,6 +4136,7 @@ def _locate_file(index: MapIndex, target: str) -> tuple[str | None, int]:
         ``(path, EXIT_OK)`` on a unique match, else ``(None, code)``
         with the not-found/ambiguous message already printed.
     """
+    target = repo_path(index.root_dir, target)
     matches = paths_matching(index, target)
     if not matches:
         wider = index.languages_by_path.keys() | index.hidden_test_symbols
