@@ -107,6 +107,15 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   external when `Foo` is outside the repo. Before, they could land on
   any in-repo method with the same name. Only a one-parameter lambda
   passed last to a method call counts; constructors are left alone.
+- **JS/TS imports of npm packages stay outside the repo.** An import
+  like `import { context } from "@opentelemetry/api"` or `import fs
+  from "fs/promises"` was read as in-repo whenever the repo had a file
+  named `api` or `promises`, so `context.active()` or `fs.writeFile()`
+  landed on the repo's one `active` or `writeFile`. A non-relative
+  import that reaches no repo file is now external, unless a
+  `paths` key in any `tsconfig*.json` or `jsconfig*.json` could name it
+  (or it starts with `~`, `#` or `@/`), in which case it is read as
+  before.
 
 ### Changed
 - **Bare names in docs link only on evidence.** A name in inline code

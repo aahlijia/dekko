@@ -13169,6 +13169,13 @@ class _RustOriginImport(Import):
 
 
 @dataclass
+class _JsOutsideImport(Import):
+    """A JS/TS import whose specifier reaches no repo file and that no
+    tsconfig/jsconfig ``paths`` key could name (see
+    ``_js_outside_import``): external, whatever its segments match."""
+
+
+@dataclass
 class _DanglingImport(Import):
     """A Python import of a module the repo doesn't have (see
     ``_PythonModules.dangling``): external, whatever its segments
@@ -14319,7 +14326,9 @@ def _import_is_in_repo(imp: Import, repo_stems: set[str]) -> bool:
     """
     if isinstance(imp, _WorkspaceImport):
         return True
-    if isinstance(imp, (_RustOutsideImport, _DanglingImport)):
+    if isinstance(
+        imp, (_RustOutsideImport, _DanglingImport, _JsOutsideImport)
+    ):
         # ``use windows::core::HSTRING;`` passed the stem test because
         # zed has a ``windows.rs``, and ``HSTRING::new(..)`` ran the
         # ladder over every ``new`` in the repo. A Python import of a
@@ -14552,13 +14561,60 @@ def _imports_by_file(
                     path=imp.path, name=imp.name, source=imp.source
                 )
                 continue
-            table[imp.name] = _workspace_tagged(
-                imp, workspace_pkgs, origins, members
+            table[imp.name] = _js_outside_tagged(
+                _workspace_tagged(imp, workspace_pkgs, origins, members),
+                lookup,
             )
     if rust_paths is not None:
         _add_rust_path_entries(files, out, rust_paths, rust_crates)
 
     return out
+
+
+def _js_outside_tagged(imp: Import, lookup: _OriginLookup | None) -> Import:
+    """``imp``, as a ``_JsOutsideImport`` when ``_js_outside_import``
+    holds for it."""
+    if lookup is None or not _js_outside_import(imp, lookup):
+        return imp
+
+    return _JsOutsideImport(path=imp.path, name=imp.name, source=imp.source)
+
+
+def _js_outside_import(imp: Import, lookup: _OriginLookup) -> bool:
+    """Whether a JS/TS binding's specifier is surely outside the repo.
+
+    The stem test reads ``import { context } from "@opentelemetry/api"``
+    as in-repo whenever some repo file is named ``api``, and the
+    sole-candidate rung then binds ``context.active()`` to the repo's
+    one ``active``. A non-relative specifier the module graph can't
+    reach is an npm package, unless a tsconfig/jsconfig ``paths`` key
+    (from any config, including ones dekko doesn't resolve aliases
+    from) could name it, or it is shaped like an alias declared
+    outside tsconfig (``~``, ``#``, ``@/``): those keep the stem test.
+
+    Args:
+        imp: The binding, already tagged by ``_workspace_tagged``.
+        lookup: The repo's origin lookup.
+
+    Returns:
+        True when ``imp`` names nothing the repo could hold.
+    """
+    prefixes = lookup.ctx.ts_alias_prefixes
+    if (
+        prefixes is None
+        or not imp.name
+        or not imp.path.endswith(_JS_TS_EXTENSIONS)
+        or isinstance(imp, _OriginImport)
+    ):
+        return False
+    # A binding's source carries its imported name as a last segment.
+    module = imp.source.rsplit("/", 1)[0]
+    if not module or module.startswith((".", "~", "#", "@/")):
+        return False
+    if any(module == a or module.startswith(a + "/") for a in prefixes):
+        return False
+
+    return lookup.file_of(imp.path, module) is None
 
 
 def _add_rust_path_entries(
@@ -14690,6 +14746,10 @@ class _ImportResolveContext:
             keeps today's "bare specifier is always external" behavior
             for ``_resolve_import_js`` exactly, since this dict never
             gets populated without a real filesystem root to search.
+        ts_alias_prefixes: Every ``compilerOptions.paths`` key, ``*``
+            and trailing ``/`` stripped, from any ``tsconfig*.json`` or
+            ``jsconfig*.json`` in the repo (see ``_ts_alias_prefixes``).
+            ``None`` without a root.
         workspace_manifests: JS/TS workspace package name → its
             directory and parsed ``package.json`` (see
             ``_load_workspace_manifests``), so a bare ``@scope/pkg``
@@ -14712,6 +14772,7 @@ class _ImportResolveContext:
     ts_path_aliases: dict[str, "_TsConfigAliasTable"] = field(
         default_factory=dict
     )
+    ts_alias_prefixes: frozenset[str] | None = None
 
 
 def _dirname(path: str) -> str:
@@ -15279,6 +15340,37 @@ def _load_tsconfig_alias_tables(root: Path) -> dict[str, _TsConfigAliasTable]:
             base_dir=base_dir, paths=paths
         )
     return tables
+
+
+_TS_CONFIG_PATTERNS = ("tsconfig*.json", "jsconfig*.json")
+
+
+def _ts_alias_prefixes(root: Path) -> frozenset[str]:
+    """Every ``paths`` key any tsconfig/jsconfig in the repo declares.
+
+    Read from every config file, not only the canonical basenames
+    ``_load_tsconfig_alias_tables`` resolves aliases from: a solution
+    ``tsconfig.json`` can leave its ``paths`` to a referenced
+    ``tsconfig.app.json``, and an import through such an alias must
+    not be read as an npm package.
+
+    Args:
+        root: Repository root.
+
+    Returns:
+        Each key with its ``*`` wildcard and trailing ``/`` removed.
+    """
+    out: set[str] = set()
+    for rel in walker.find_config_files(
+        root, frozenset(), _TS_CONFIG_PATTERNS
+    ):
+        raw = _read_jsonc_config(root, rel)
+        options = raw.get("compilerOptions") if raw else None
+        paths = options.get("paths") if isinstance(options, dict) else None
+        if isinstance(paths, dict):
+            out.update(str(key).rstrip("*").rstrip("/") for key in paths)
+    out.discard("")
+    return frozenset(out)
 
 
 def _nearest_ts_config_scope(
@@ -16538,6 +16630,9 @@ def _import_resolve_context(
         crate_roots=_rust_crate_roots_index_all(paths),
         ts_path_aliases=(
             _load_tsconfig_alias_tables(root) if root is not None else {}
+        ),
+        ts_alias_prefixes=(
+            _ts_alias_prefixes(root) if root is not None else None
         ),
         workspace_manifests=workspace_manifests,
     )

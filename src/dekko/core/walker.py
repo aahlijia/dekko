@@ -268,7 +268,11 @@ def _vendored_dir_hit(rel: str) -> str | None:
     return None
 
 
-def find_config_files(root: Path, basenames: frozenset[str]) -> list[str]:
+def find_config_files(
+    root: Path,
+    basenames: frozenset[str],
+    patterns: tuple[str, ...] = (),
+) -> list[str]:
     """Find repo-relative config files matching ``basenames`` anywhere
     in the tree, reusing ``discover()``'s own exclude-aware file
     enumeration rather than a second filesystem walk with its own
@@ -290,6 +294,8 @@ def find_config_files(root: Path, basenames: frozenset[str]) -> list[str]:
         basenames: Exact filenames to match (e.g. ``{"tsconfig.json",
             "jsconfig.json"}``) -- matched against each candidate's
             final path segment only, not a glob pattern.
+        patterns: Basename glob patterns (``tsconfig*.json``) that
+            also match.
 
     Returns:
         Sorted repo-relative POSIX paths of every matching file outside
@@ -300,7 +306,7 @@ def find_config_files(root: Path, basenames: frozenset[str]) -> list[str]:
     found: list[str] = []
     for rel in candidates:
         name = rel.rsplit("/", 1)[-1]
-        if name not in basenames:
+        if name not in basenames and not _matches_any(rel, patterns):
             continue
         if _in_noise_dir(rel) or _vendored_dir_hit(rel):
             continue
