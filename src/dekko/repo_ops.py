@@ -391,6 +391,7 @@ def _summary(
     external: int,
     skipped: list[tuple[str, str]],
     outputs: list[Path],
+    docs: int = 0,
 ) -> str:
     """Build the human-readable run summary."""
     # A file whose grammar isn't installed
@@ -433,6 +434,8 @@ def _summary(
         f"  call edges: {edges} resolved, {ambiguous} ambiguous, "
         f"{external} external",
     ]
+    if docs:
+        lines.append(f"  docs: {docs} indexed (dekko summary --docs)")
 
     if skipped or errors or no_grammar:
         reasons = Counter(reason for _, reason in skipped)
@@ -623,6 +626,7 @@ def _refresh_docs(
                 external=len(doc.get("external", [])),
                 skipped=skipped,
                 outputs=[json_path],
+                docs=_doc_count(docs),
             )
         )
 
@@ -815,7 +819,9 @@ def run_map(args: argparse.Namespace, persist_excludes: bool = True) -> int:
         root=root,
         reuse=_reuse_plan(root, args, cache, files),
     )
-    outputs = write_map(root, args, files, graph, cache, skipped, elapsed_ms)
+    outputs, docs = write_map(
+        root, args, files, graph, cache, skipped, elapsed_ms
+    )
 
     if not args.quiet:
         print(
@@ -826,6 +832,7 @@ def run_map(args: argparse.Namespace, persist_excludes: bool = True) -> int:
                 external=len(graph.external),
                 skipped=skipped,
                 outputs=outputs,
+                docs=docs,
             )
         )
     return 0
@@ -839,7 +846,7 @@ def write_map(
     cache: cache_mod.IncrementalCache | None,
     skipped: list[tuple[str, str]],
     elapsed_ms: int,
-) -> list[Path]:
+) -> tuple[list[Path], int]:
     """Write an extracted, resolved tree as the map: pages, JSON, caches.
 
     ``run_map``'s output half, shared with a stale-map ``diff`` or
@@ -858,7 +865,8 @@ def write_map(
         elapsed_ms: Extraction wall time, for MAP.md's run line.
 
     Returns:
-        Every path written, for the run summary.
+        Every path written and how many docs the map indexed, for the
+        run summary.
     """
     label = root.name + (f"/{args.subpath}" if args.subpath else "")
 
@@ -891,12 +899,12 @@ def write_map(
         order=getattr(args, "order", "path"),
     )
     outputs += _write_pages(md_path, pages)
+    docs = 0
     if not args.no_json:
-        outputs.append(
-            _write_json_output(
-                root, args, files, graph, label, json_path, skipped
-            )
+        json_out, docs = _write_json_output(
+            root, args, files, graph, label, json_path, skipped
         )
+        outputs.append(json_out)
 
     if cache is not None and in_tree:
         cache_mod.save(root, cache)
@@ -906,7 +914,7 @@ def write_map(
             root, resolver_mod.partition_resolution(files, graph), cache
         )
 
-    return outputs
+    return outputs, docs
 
 
 def _write_json_output(
@@ -917,7 +925,7 @@ def _write_json_output(
     label: str,
     json_path: Path,
     skipped: list[tuple[str, str]],
-) -> Path:
+) -> tuple[Path, int]:
     """Write ``map.json`` (and its provenance sidecar) for a map run.
 
     Split out of ``run_map`` to keep it under the complexity budget.
@@ -940,7 +948,8 @@ def _write_json_output(
         skipped: ``(path, reason)`` pairs from discovery.
 
     Returns:
-        ``json_path``, for the caller's ``outputs`` list.
+        ``json_path``, for the caller's ``outputs`` list, and how many
+        docs the map indexed.
     """
     doc_paths = discover_doc_paths(root, args)
     json_path.parent.mkdir(parents=True, exist_ok=True)
@@ -968,7 +977,12 @@ def _write_json_output(
     )
     if json_path == root / cache_mod.CACHE_DIR / "map.json":
         mapfile.write_provenance_sidecar(root, provenance)
-    return json_path
+    return json_path, _doc_count(docs)
+
+
+def _doc_count(docs: docs_mod.DocIndex) -> int:
+    """How many docs an index holds: every one has a title section."""
+    return len({s.path for s in docs.sections})
 
 
 def _doc_index(

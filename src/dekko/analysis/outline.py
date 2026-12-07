@@ -156,6 +156,20 @@ def _full_tokens(root: Path | None, path: str) -> int:
     return estimate_tokens("\n".join(read_lines(root, path)))
 
 
+def _size_tokens(root: Path | None, path: str) -> int:
+    """A file's token cost from its size alone, ~4 bytes a token.
+
+    For a folder's docs: a vault holds thousands, and tokenizing each
+    one tripled the time of ``outline .`` for a figure shown as ``≈``.
+    """
+    if root is None:
+        return 0
+    try:
+        return (root / path).stat().st_size // 4
+    except OSError:
+        return 0
+
+
 def _pct(part: int, full: int) -> str:
     """``part`` as a percentage of ``full``, formatted for the size line."""
     raw_pct = 100 * part / full
@@ -358,7 +372,9 @@ def _render_text_dir(
     print(banner)
     for row in kept:
         print(row)
+    # The rollup lists docs too, so reading the folder means them as well.
     full = sum(_full_tokens(root, fo.path) for fo in outlines)
+    full += sum(_size_tokens(root, d.path) for d in docs or [])
     complete = estimate_tokens("\n".join([banner, *rows]))
     size = _size_line(full, meter.tokens, meter, complete, noun="rows")
     if size:

@@ -194,10 +194,7 @@ def test_summary_of_a_doc_heavy_repo_has_a_docs_section(
         "diagram.md (2)"
     ) in lines
     assert "entry docs: a/index.md, b/index.md" in lines
-    assert (
-        "orphan docs (4): Orphan.md, Wikiforms.md, a/index.md, b/index.md"
-        in lines
-    )
+    assert "orphan docs (2): Orphan.md, Wikiforms.md" in lines
 
 
 def test_summary_of_a_code_repo_leaves_docs_out_unless_asked(
@@ -211,7 +208,8 @@ def test_summary_of_a_code_repo_leaves_docs_out_unless_asked(
     _, plain, _ = _run(capsys, "summary", "--root", str(tmp_path))
     _, asked, _ = _run(capsys, "summary", "--docs", "--root", str(tmp_path))
 
-    assert "docs:" not in plain
+    assert "docs: 1 file in 1 dir" not in plain
+    assert "docs: 1 file indexed (summary --docs for the doc section)" in plain
     assert "docs: 1 file in 1 dir (most docs first):" in asked
 
 
@@ -644,4 +642,33 @@ def test_communities_of_a_doc_in_a_small_group_names_its_mate(
 
     assert (
         out.strip() == "a.md is in no listed community (small group with b.md)"
+    )
+
+
+def test_summary_says_how_many_orphans_it_left_out(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _docs_repo(tmp_path, {f"n{i}.md": f"# N{i}\n" for i in range(7)})
+
+    _, out, _ = _run(capsys, "summary", "--root", str(root))
+
+    assert "orphan docs (7): n0.md, n1.md, n2.md, n3.md, n4.md, +2 more" in out
+
+
+def test_outline_of_a_folder_of_docs_sizes_the_docs(
+    vault: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, out, _ = _run(capsys, "outline", "Projects", "--root", str(vault))
+
+    assert "full ≈" in out
+
+
+def test_map_says_how_many_docs_it_indexed(
+    vault: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    capsys.readouterr()
+    assert cli.main(["map", str(vault), "--full"]) == 0
+
+    assert (
+        "  docs: 8 indexed (dekko summary --docs)" in capsys.readouterr().out
     )

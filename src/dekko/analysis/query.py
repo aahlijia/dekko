@@ -4905,10 +4905,28 @@ def _run_refs(
         print(json.dumps(doc_json, indent=2))
         return EXIT_OK, None
     if not blocks:
-        print(f"dekko: no code references in {target}", file=sys.stderr)
+        print(
+            f"dekko: no code references in {target}"
+            + _doc_links_note(index, path, sections),
+            file=sys.stderr,
+        )
         return EXIT_OK, None
     lines = [row for block in blocks for row in _refs_rows(path, block)]
     return EXIT_OK, _emit_lines(lines, budget, limit)
+
+
+def _doc_links_note(index: MapIndex, path: str, sections: list[int]) -> str:
+    """A pointer to the doc's links to other docs, which ``refs`` leaves
+    out, so "no code references" doesn't read as "links to nothing"."""
+    wanted = set(sections)
+    n = sum(
+        index.doc_edges[i].section in wanted
+        for i in index.doc_edges_out.get(path, [])
+    )
+    if not n:
+        return ""
+    noun = "link" if n == 1 else "links"
+    return f" ({n} {noun} to other docs: dekko outline {path})"
 
 
 def _refs_block(index: MapIndex, at: int) -> dict:
@@ -4939,10 +4957,22 @@ def _refs_block(index: MapIndex, at: int) -> dict:
     }
 
 
+def _candidates_text(candidates: list[str]) -> str:
+    """An unresolved link's homes, the first two then a count; the full
+    list is in ``--json``, so a row stays one short line."""
+    shown = " | ".join(candidates[:_REFS_CANDIDATES])
+    more = len(candidates) - _REFS_CANDIDATES
+    return f"? ({shown} | +{more} more)" if more > 0 else f"? ({shown})"
+
+
+# Candidates a ``refs`` row names for an ``AMBIGUOUS`` link.
+_REFS_CANDIDATES = 2
+
+
 def _refs_rows(path: str, block: dict) -> list[str]:
     rows = [f"{block['heading']} ({path}:{block['line']})"]
     for link in block["links"]:
-        target = link["target"] or "? (" + " | ".join(link["candidates"]) + ")"
+        target = link["target"] or _candidates_text(link["candidates"])
         rows.append(
             f"  {link['line']}  {link['text']} -> {target}  [{link['tier']}]"
         )

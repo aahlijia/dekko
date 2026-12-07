@@ -2092,7 +2092,7 @@ Every match has a tier:
 |---|---|
 | `EXTRACTED` | A path that exists. A `path:LINE` reference (it points at the innermost symbol holding that line). A qualified name (`MapIndex.without_tests`, `tsl::Status`) or dotted module path (`dekko.analysis.trace`, or `slug.Generate` for a Go package's folder) with exactly one home. A member of a type whose namesakes elsewhere can't inherit it (they have no supertype and don't define it). A symbol id as dekko prints it (`src/app/walker.py::Walker.scan`, `#2` for an overload). A field of a known type. |
 | `INFERRED` | A bare name in inline code (`generateBones`) with one home, at least 4 characters long and not a common builtin. A plain lowercase word (`provider`), a standard type name (`Result`), a member whose name isn't compound (`tab_size`, not `addListeners`) or a non-exported variable binds only in a section that also names its file, and there it picks the home in that file. A file name with no folder (`walker.py`) that only one file has. A member of a type named in two places that could both hold it. A dotted Python name that starts at a package nested in another package (`keras.utils` for `tensorflow/python/keras/utils`), since a separately installed project can share that import name. |
-| `AMBIGUOUS` | 2 to 5 possible homes. dekko lists them and picks none. A name with more than 5 is dropped as noise. |
+| `AMBIGUOUS` | 2 to 5 possible homes. dekko lists them and picks none (`query refs` names two and counts the rest; `--json` has all). A name with more than 5 is dropped as noise. |
 
 `query docs` lists `EXTRACTED` sections first, then `INFERRED`, then
 `AMBIGUOUS`, with changelogs last and docs under a hidden folder
@@ -2259,8 +2259,15 @@ dekko query docs docs/guide.md       # the sections of other docs that link to i
 
 When `outline` runs past `--budget` or `--limit`, it keeps every
 top-level heading first, then as many of the next level as fit, so you
-keep the shape of a long doc. `summary`
-shows its docs section on its own when docs outnumber code files.
+keep the shape of a long doc. A folder outline's `full` size counts
+its docs too. `summary`
+shows its docs section on its own when docs outnumber code files;
+otherwise it prints `docs: N files indexed (summary --docs for the doc
+section)`, and `dekko map` prints `docs: N indexed`. Its orphan list
+leaves out README and index files and tables of contents, since a
+reader starts there and nothing has to link to them; a capped list of
+entry or orphan docs ends with `+N more`. `query refs` on a doc with no
+code references counts the doc's links to other docs.
 `trace` prints each doc with the heading the link arrived at and the
 line that links onward; `trace A A` prints the one doc. When there is
 no path and one end explains it, the reply says so: `(A links to no

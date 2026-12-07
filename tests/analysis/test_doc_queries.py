@@ -819,3 +819,26 @@ def test_file_on_a_doc_points_at_the_doc_commands(
 
     assert code == 3
     assert "'README.md' is a doc, not a code file" in err
+
+
+def test_refs_with_no_code_names_its_doc_links(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repo / "NOTES.md").write_text("# Notes\n\nSee [the readme](README.md).\n")
+    assert cli.main(["map", str(repo), "--quiet"]) == 0
+
+    code, _, err = _run(
+        capsys, "query", "refs", "NOTES.md", "--root", str(repo)
+    )
+
+    assert code == 0
+    assert "no code references in NOTES.md (1 link to other docs" in err
+
+
+def test_refs_rows_name_two_candidates_and_count_the_rest() -> None:
+    from dekko.analysis import query
+
+    assert query._candidates_text(["a", "b"]) == "? (a | b)"
+    assert (
+        query._candidates_text(["a", "b", "c", "d"]) == "? (a | b | +2 more)"
+    )

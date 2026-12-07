@@ -74,9 +74,16 @@ def test_edges_count_resolved_links_only(tmp_path: Path) -> None:
 
 
 def test_orphans_have_no_doc_linking_to_them(tmp_path: Path) -> None:
+    graph = DocGraph.from_index(_index(tmp_path, "docvault"))
+
+    assert graph.orphans == ["Orphan.md", "Wikiforms.md"]
+
+
+def test_a_readme_or_contents_page_is_never_an_orphan(tmp_path: Path) -> None:
     graph = DocGraph.from_index(_index(tmp_path, "docsite"))
 
-    assert graph.orphans == ["README.md", "docs/SUMMARY.md"]
+    assert graph.orphans == []
+    assert {"README.md", "docs/SUMMARY.md"} <= set(graph.entries)
 
 
 def test_entry_docs(tmp_path: Path) -> None:

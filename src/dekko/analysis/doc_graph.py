@@ -42,7 +42,9 @@ class DocGraph:
         nav: Docs that are tables of contents.
         edges: ``(from, to)`` → number of links, resolved ones only,
             self-links left out.
-        orphans: Docs no other doc links to, in path order.
+        orphans: Docs no other doc links to, in path order. README and
+            index files and tables of contents are left out: a reader
+            starts there, so nothing has to link to them.
         entries: Docs a reader starts from: README and index files, nav
             files, and docs that link out widely but are seldom linked.
     """
@@ -82,10 +84,14 @@ class DocGraph:
         for (a, _), n in graph.edges.items():
             links_out[a] += n
         graph.nav = {d for d in docs if _is_nav(index, d, links_out[d])}
-        graph.orphans = [d for d in docs if not graph.sources_of(d)]
         graph.entries = sorted(
             (d for d in docs if graph._is_entry(d)), key=graph._entry_rank
         )
+        graph.orphans = [
+            d
+            for d in docs
+            if not graph.sources_of(d) and not graph._is_named_start(d)
+        ]
         return graph
 
     @property
@@ -142,9 +148,13 @@ class DocGraph:
             kind = 3
         return kind, -len(self.targets_of(doc)), doc.count("/"), doc
 
-    def _is_entry(self, doc: str) -> bool:
+    def _is_named_start(self, doc: str) -> bool:
+        """A README or index file, or a table of contents."""
         stem = posixpath.splitext(posixpath.basename(doc))[0].lower()
-        if stem in _ENTRY_NAMES or doc in self.nav:
+        return stem in _ENTRY_NAMES or doc in self.nav
+
+    def _is_entry(self, doc: str) -> bool:
+        if self._is_named_start(doc):
             return True
         return (
             len(self.targets_of(doc)) >= _ENTRY_MIN_OUT

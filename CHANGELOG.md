@@ -36,6 +36,10 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   `📜 License`, and a heading that matches nothing lists the doc's
   headings. `query docs CONTRIBUTING`, when no symbol has that name,
   points at `CONTRIBUTING.md`.
+- **Doc counts show up where docs are hidden.** `dekko map` prints
+  `docs: N indexed`, and a `summary` that leaves its docs section out
+  prints `docs: N files indexed (summary --docs for the doc section)`
+  (JSON `docs_not_shown`).
 
 ### Fixed
 - **`map --output DIR` writes only to `DIR`.** It used to create the
@@ -310,6 +314,9 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
 - **`sanity` labels doc lines as doc prose.** A grep hit in a `.md`,
   `.mdx` or `.rst` file reads `doc prose: dekko indexes docs for links,
   not calls` instead of `unparsed-language file`.
+- **A folder outline sizes its docs.** The `full ≈` figure counted only
+  the code files, so a docs folder read `(2258%)`; it now adds the docs
+  it lists.
 
 ### Changed
 - **A clean `docs --stale` run says so.** It prints `dekko: no stale
@@ -360,6 +367,15 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   (`comment mention: not a call site ...`), matching the doc-prose
   label. A script that matches a label's full text needs the new form;
   the first half of each label is unchanged.
+- **`summary --docs` lists are shorter and say what they cut.** README
+  and index files and tables of contents no longer count as orphan
+  docs, since a reader starts there. The entry and orphan lists end
+  with `+N more` when the 5-row cap cuts them, and JSON gains
+  `entries_total`.
+- **`query refs` rows for unresolved links stay short.** An
+  `AMBIGUOUS` row names two candidates and counts the rest
+  (`? (a | b | +3 more)`); `--json` still lists them all. A doc with no
+  code references now says how many links to other docs it has.
 
 ### Performance
 - **Doc parsing is about 2.5x faster.** Lines and words that can't hold
