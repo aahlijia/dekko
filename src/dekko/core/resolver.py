@@ -6709,12 +6709,16 @@ class WalkResult:
         type_args: For ``foreign``, whether the type text carried type
             arguments (``std::vector<Foo>``), so a call on it can hand
             one of them back.
+        type_name: For ``typed``, whether the receiver is a type's name
+            (``Ids.of(..)``): static dispatch, so the type's own and
+            inherited members count, never its implementors'.
     """
 
     kind: str
     layers: tuple[tuple[Symbol, ...], ...] = ()
     open: bool = False
     type_args: bool = False
+    type_name: bool = False
 
 
 _WALK_UNKNOWN = WalkResult("unknown")
@@ -7076,9 +7080,9 @@ def _walk_one_segment(
     is read from the declaration (``_walk_declared_receiver``).
     ``repository.findAll()`` in Java, Kotlin or C++ is a call on the
     caller's field. ``builder.up()`` on a ``Health.Builder builder``
-    parameter is walked too (``_walk_nested_param``). Every other
-    one-segment receiver (self, a typed parameter, a type name) stays
-    with the structural rungs.
+    parameter is walked too (``_walk_nested_param``), and so is a Java
+    type name (``_walk_java_type_name``). Every other one-segment
+    receiver (self, a typed parameter) stays with the structural rungs.
     """
     receiver = call.receiver or ""
     if not _WALK_PLAIN_NAME.match(receiver):
@@ -7090,8 +7094,48 @@ def _walk_one_segment(
     if nested is not None:
         return nested
     result, _ = _walk_bare_field(receiver, None, call, caller, ctx)
+    if result.kind == "unknown":
+        named = _walk_java_type_name(receiver, call, ctx)
+        if named is not None:
+            return named
 
     return result
+
+
+def _walk_java_type_name(
+    name: str, call: RawCall, ctx: _WalkCtx
+) -> WalkResult | None:
+    """A Java receiver ``X`` in ``X.m(..)`` that names an in-repo type,
+    walked as that type.
+
+    Java reads a name as a variable before a type, so a parameter or
+    local called ``X`` (``call.bound``) keeps it, and an ALL_CAPS name
+    is a constant. The type must be one the file declares, a
+    single-type import names, or the file's package holds: the
+    nearest-by-path guess would read ``System.getProperty(..)``
+    (``java.lang``, never imported) as some nested ``System`` type.
+
+    Returns:
+        A ``typed`` result with ``type_name`` set, else ``None``.
+    """
+    if (
+        _site_language(call.path) != "java"
+        or call.bound is not None
+        or not _JVM_TYPE_SEGMENT.fullmatch(name)
+        or _JVM_CONSTANT_SEGMENT.fullmatch(name)
+    ):
+        return None
+    found = _walk_type_token(name, call.path, ctx)
+    if not found:
+        return None
+    imp = ctx.imports_by_file.get(call.path, {}).get(name)
+    if not (
+        all(s.path == call.path for s in found)
+        or _walk_jvm_named(list(found), imp, call.path)
+    ):
+        return None
+
+    return WalkResult("typed", (tuple(found),), type_name=True)
 
 
 def _walk_declared_receiver(
@@ -9219,13 +9263,16 @@ def _walk_typed_verdict(
     """A typed receiver's members decide the call.
 
     The members ``_walk_find_members`` reaches (an interface-typed
-    field dispatches to its implementors). One member is the target;
-    several go to the ladder as the only candidates, so its tiebreaks
-    pick among them and an ambiguous row names only them. None anywhere
+    field dispatches to its implementors; a type's name doesn't). One
+    member is the target; several go to the ladder as the only
+    candidates, so its tiebreaks pick among them and an ambiguous row
+    names only them. None anywhere
     means the method isn't in the repo: external, unless the type could
     still reach one the walk can't see (the ladder decides then).
     """
-    members = _walk_find_members(walk, call.name, ctx, implementors=True)
+    members = _walk_find_members(
+        walk, call.name, ctx, implementors=not walk.type_name
+    )
     if members is None:
         return None, candidates, same_file
     if len(members) == 1:

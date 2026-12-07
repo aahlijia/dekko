@@ -70,6 +70,15 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   so qualified calls and lookups by the dotted name could miss them.
   Symbol ids under such namespaces change from `a::b.X` to `a.b.X`, so
   notes anchored to the old ids need re-anchoring.
+- **Java calls through a type's name reach that type.** `EndpointId.of("x")`,
+  `ValueProcessor.of(..)` and `Sub.helper()` (a static inherited from
+  `Sub`'s superclass) now resolve to the named type's own or inherited
+  methods, picked among its overloads by argument count, when the file
+  declares the type, imports it by name, or shares its package. Before,
+  a type with overloads got no callers at all, and some calls landed
+  on another class's same-named method. A call through an interface's
+  name never goes to an implementor, and `System.getProperty(..)` is
+  not read as some nested in-repo `System` type.
 
 ### Changed
 - **Bare names in docs link only on evidence.** A name in inline code
