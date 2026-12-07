@@ -142,6 +142,12 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   that name takes the call. `let`/`var` helpers and object-literal
   members are read as before. Nested JS/TS functions carry a new
   `scope` key (the lines of the block declaring them) in `map.json`.
+- **JS/TS `.keys()`, `.entries()`, `.values()` and `.normalize()` are
+  built-ins.** On a receiver dekko can't type (a `Map`, `Set`, array or
+  string), these calls are now external instead of landing on the
+  repo's one class with a `keys()` method or going ambiguous among
+  every repo `normalize`. A receiver typed as an in-repo class still
+  reaches its own method. Other languages are unchanged.
 
 ### Changed
 - **Bare names in docs link only on evidence.** A name in inline code

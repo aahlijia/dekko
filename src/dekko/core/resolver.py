@@ -6304,6 +6304,16 @@ _CPP_STD_METHOD_NAMES = frozenset(
     }
 )  # fmt: skip
 
+# JS/TS iterator and string built-ins: ``keys``/``entries``/``values``
+# on every ``Map``, ``Set``, array and ``Object`` iterator, and
+# ``String.prototype.normalize``. An untyped receiver calling one of
+# these took the repo's one ``FileStateCache.keys`` or was ambiguous
+# among every repo ``normalize``. Gated to JS/TS paths, so Java's enum
+# ``values()`` and Python's ``dict.keys()`` are untouched.
+_JS_BUILTIN_METHOD_NAMES = frozenset(
+    {"keys", "entries", "values", "normalize"}
+)
+
 # AssertJ/JUnit/Hamcrest fluent-assertion chain terminals
 # (``assertThat(x).isTrue()``, ``assertThat(list).hasSize(3)``). Same
 # false-positive shape as the three sets above, just for Java's
@@ -6480,9 +6490,10 @@ def is_guarded_method_name(name: str, path: str = "") -> bool:
     receiver call (``x.name(...)``, receiver not exactly ``self``/
     ``this``) in any language: built-in methods, chain-builder methods,
     Rust std methods, Java assertions and ``build``; plus, when
-    ``path`` is a C/C++ file, the C++ standard-library members, and
-    when it is a Rust file, the Rust std names that are everyday
-    method names elsewhere. Such a
+    ``path`` is a C/C++ file, the C++ standard-library members, when
+    it is a Rust file, the Rust std names that are everyday method
+    names elsewhere, and when it is a JS/TS file, the iterator and
+    string built-ins. Such a
     call goes external however many same-named repo symbols exist, so
     it never shows up as ambiguous either. ``unused``'s dispatch check
     reads this, the one copy of the lists, to see those calls as
@@ -6491,8 +6502,8 @@ def is_guarded_method_name(name: str, path: str = "") -> bool:
     Args:
         name: A call's bare method name.
         path: The call's (or the candidate symbol's) file; only a
-            C/C++ path adds the C++ list, and only a ``.rs`` path the
-            Rust-only list.
+            C/C++ path adds the C++ list, only a ``.rs`` path the
+            Rust-only list, and only a JS/TS path the JS/TS list.
 
     Returns:
         True when the noise guard sends a receiver call with this name
@@ -6506,6 +6517,10 @@ def is_guarded_method_name(name: str, path: str = "") -> bool:
         or name in _BUILDER_METHOD_NAMES
         or (name in _CPP_STD_METHOD_NAMES and path.endswith(_CPP_EXTENSIONS))
         or (name in _RUST_STD_ONLY_METHOD_NAMES and path.endswith(".rs"))
+        or (
+            name in _JS_BUILTIN_METHOD_NAMES
+            and path.endswith(_JS_TS_EXTENSIONS)
+        )
     )
 
 
