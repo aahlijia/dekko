@@ -13,6 +13,7 @@ import posixpath
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -21,7 +22,7 @@ from dekko.core import languages, tier2
 from dekko.core import doc_edges
 from dekko.core import resolver as resolver_mod
 from dekko.core.model import TYPE_KINDS, FileMap, Symbol
-from dekko.core.walker import DOC_EXTENSIONS
+from dekko.core.walker import DOC_EXTENSIONS, list_files
 
 
 @dataclass(frozen=True)
@@ -157,7 +158,10 @@ _MD_LINK_RE = re.compile(
 _MD_LINK_TAIL_RE = re.compile(
     r"^[^\[\]()`]*\]\(\s*<?([^()\[\]\s>]+)>?(?:\s+[^)]*)?\)"
 )
-_MD_REFDEF_RE = re.compile(r"^\s{0,3}\[([^\]]+)\]:\s*<?(\S+?)>?(?:\s.*)?$")
+# ``[^1]: text`` is a footnote, not a link target.
+_MD_REFDEF_RE = re.compile(
+    r"^\s{0,3}\[(?!\^)([^\]]+)\]:\s*<?(\S+?)>?(?:\s.*)?$"
+)
 _RST_LINK_RE = re.compile(r"`([^`<]*?)\s*<([^>`]+)>`__?")
 _RST_LITERAL_RE = re.compile(r"``(.+?)``")
 _RST_ROLE_RE = re.compile(r":[\w-]+(?::[\w-]+)?:`([^`]+)`")
@@ -792,7 +796,6 @@ class _Tables:
     root: Path
     paths: set[str]
     docs: set[str]
-    top_level: set[str]
     by_qualname_suffix: dict[str, list[Symbol]]
     by_name: dict[str, list[Symbol]]
     by_path_suffix: dict[str, list[str]]
@@ -802,6 +805,11 @@ class _Tables:
     languages: dict[str, str]
     subtypes: set[str]
     line_counts: dict[str, int] = field(default_factory=dict)
+
+    @cached_property
+    def file_names(self) -> set[str]:
+        """The base name of every file in the repo, listed on first use."""
+        return {p.rsplit("/", 1)[-1] for p in list_files(self.root)}
 
 
 def build_doc_index(
@@ -917,12 +925,10 @@ def _tables(root: Path, files: list[FileMap], doc_paths: list[str]) -> _Tables:
                 key = ".".join(parts[start:])
                 by_suffix.setdefault(key, []).append(sym)
     paths = {fm.path for fm in files}
-    top_level = {p.split("/", 1)[0] for p in (*paths, *doc_paths) if "/" in p}
     return _Tables(
         root=root,
         paths=paths,
         docs=set(doc_paths),
-        top_level=top_level,
         by_qualname_suffix=by_suffix,
         by_name=by_name,
         by_path_suffix=_suffixes(paths, lambda p: p),
@@ -1110,38 +1116,45 @@ def _is_missing(
 ) -> bool:
     """Whether an unresolved path names a file this repo should have.
 
-    A bare file name, a path into an ignored or generated dir, or
-    another project's layout is not this repo's rot. A link counts when
-    its directory exists (read beside its doc, then from the root);
-    inline code, read from the root only, counts when its directory
-    already holds an indexed file of the same kind, the shape a renamed
-    or deleted file leaves behind.
+    A link is held to the path its author wrote (see
+    ``_link_is_missing``). Inline code is looser: a bare file name, a
+    path into an ignored or generated dir, or another project's layout
+    is not this repo's rot, so it counts only when its directory (read
+    from the root) already holds an indexed file of the same kind, the
+    shape a renamed or deleted file leaves behind.
     """
-    if "/" not in raw:
-        return False
     if any(p in t.docs or (t.root / p).exists() for p in options):
         return False
+    if cand.kind == "link":
+        return _link_is_missing(t, options, raw)
+    if "/" not in raw:
+        return False
     if "." not in raw.rsplit("/", 1)[-1]:
-        # A link with no extension is a docs-site route (``../perf/gpu``
+        # A path with no extension is a docs-site route (``../perf/gpu``
         # for ``gpu.md``, or a generated API page), not a file path.
         return False
-    if cand.kind == "link" and raw.lower().endswith((".html", ".htm")):
-        # A rendered page no source doc builds: a checkout of sources
-        # can't hold it, so its absence says nothing.
+    # ``./x`` names a base the doc doesn't give, and dot-dirs
+    # (``.github/``, ``.vscode/``) are conventions docs cite for the
+    # reader's own projects.
+    if raw.startswith("."):
         return False
-    if cand.kind != "link":
-        # ``./x`` names a base the doc doesn't give, and dot-dirs
-        # (``.github/``, ``.vscode/``) are conventions docs cite for
-        # the reader's own projects.
-        if raw.startswith("."):
-            return False
-        return _has_sibling_kind(t, options[-1])
-    return any(
-        not p.startswith("..")
-        and p.split("/", 1)[0] in t.top_level
-        and (t.root / p).parent.is_dir()
-        for p in options
-    )
+    return _has_sibling_kind(t, options[-1])
+
+
+def _link_is_missing(t: _Tables, options: list[str], raw: str) -> bool:
+    """Whether an explicit link target that reaches nothing is broken.
+
+    The author wrote the path out, so it is broken wherever it points,
+    unless it leaves the repo, names a page (``x.html`` that no source
+    doc builds, or an extensionless route) a checkout of sources can't
+    hold, or is a bare file name a vault resolves wherever the file is.
+    """
+    if all(p.startswith("..") for p in options):
+        return False
+    name = raw.rsplit("/", 1)[-1]
+    if "." not in name or name.lower().endswith((".html", ".htm")):
+        return False
+    return "/" in raw or name not in t.file_names
 
 
 def _has_sibling_kind(t: _Tables, path: str) -> bool:

@@ -8,6 +8,7 @@ from dekko.core.docs import (
     Candidate,
     DocIndex,
     DocSection,
+    build_doc_index,
     parse_doc,
     resolve_docs,
 )
@@ -960,3 +961,55 @@ def test_a_line_in_a_code_block_links_the_file_only(tmp_path: Path) -> None:
     (link,) = _resolve(tmp_path, text).links
 
     assert (link.target, link.target_line) == ("src/pkg/index.py", None)
+
+
+def _root_doc_dangling(
+    tmp_path: Path, text: str, files: list[FileMap] | None = None
+) -> set[tuple[str, str, str | None]]:
+    (tmp_path / "README.md").write_text(text)
+    return _dangling(build_doc_index(tmp_path, ["README.md"], files or []))
+
+
+def test_a_written_out_link_to_no_file_dangles(tmp_path: Path) -> None:
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "logo.png").write_bytes(b"")
+    text = (
+        "# Home\n"
+        "[a](NOPE.md) [b](./NOPE.md) [c](./guide/x.md)\n"
+        "![i](./assets/none.png)\n"
+        '[t](missing.md "title")\n\n'
+        "[zz]: ch88.md\n"
+    )
+
+    assert _root_doc_dangling(tmp_path, text) == {
+        ("NOPE.md", "missing", None),
+        ("./NOPE.md", "missing", None),
+        ("./guide/x.md", "missing", None),
+        ("./assets/none.png", "missing", None),
+        ("missing.md", "missing", None),
+        ("ch88.md", "missing", None),
+    }
+
+
+def test_links_a_source_checkout_cannot_hold_never_dangle(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "media").mkdir()
+    (tmp_path / "media" / "pic.png").write_bytes(b"")
+    text = (
+        "# Home\n"
+        "[o](../outside/x.md) [p](ch99.html) [q](./pretty-page)\n"
+        "![v](pic.png) and a note[^1]\n\n"
+        "[^1]: See.\n"
+    )
+
+    assert _root_doc_dangling(tmp_path, text) == set()
+
+
+def test_a_dot_dir_span_beside_other_kinds_stays_silent(
+    tmp_path: Path,
+) -> None:
+    files = [FileMap(".github/x/main.go", "go")]
+    text = "# Home\nRun `.github/x/check.js` first.\n"
+
+    assert _root_doc_dangling(tmp_path, text, files) == set()

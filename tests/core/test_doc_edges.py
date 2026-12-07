@@ -551,6 +551,8 @@ def test_anchors_a_browser_resolves_never_dangle(tmp_path: Path) -> None:
         '# Other\n\n<h2 id="html-id">Raw HTML</h2>\n\n'
         "## See [the guide](docs/guide.md) here\n"
     )
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "guide.md").write_text("# Guide\n")
 
     index = build_doc_index(tmp_path, ["README.md", "other.md"], [])
 

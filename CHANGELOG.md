@@ -30,6 +30,16 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   it. Docs in test folders keep these links too, still with no row.
 - **Links wrapped across two lines are read.** `[Agent\nProfiles](./x.md)`
   links from its second line instead of being skipped.
+- **Broken links to files are reported wherever they point.** A
+  Markdown link whose target exists nowhere (`[a](NOPE.md)`,
+  `[b](./guide/x.md)` with no `guide/` folder, `![i](./img/gone.png)`,
+  a reference definition `[x]: old.md`) is now a `missing` row in
+  `docs --stale`; before, only links into an existing folder counted.
+  Links that leave the repo (`../other/x.md`), pages a source checkout
+  can't hold (`x.html`, `./pretty-page`) and bare file names found
+  anywhere in the repo (`![v](pic.png)` for `media/pic.png`) stay
+  quiet. A footnote definition (`[^1]: See.`) is no longer read as a
+  link.
 
 ## [1.13.0] - 2026-11-19
 
