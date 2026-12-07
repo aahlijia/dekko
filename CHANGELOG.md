@@ -125,6 +125,14 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   landing on a same-named in-repo method. Locals and module-level
   variables both count; an inner declaration, loop variable or
   parameter of the same name hides the outer one.
+- **A property of an outside JS/TS type stays outside.**
+  `c.signal.throwIfAborted()` on an `AbortController`,
+  `this.page.keyboard.type()` on puppeteer's `Page` and
+  `terminal.shellIntegration.executeCommand()` on a vscode `Terminal`
+  are now external instead of landing on a same-named in-repo method.
+  A call partway through the chain, or an outside type with type
+  arguments, is read as before. A parameter typed `URL` is no longer
+  mistaken for a generic type parameter.
 
 ### Changed
 - **Bare names in docs link only on evidence.** A name in inline code

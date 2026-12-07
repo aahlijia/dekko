@@ -7036,9 +7036,19 @@ def _foreign_holds_through(
     ``mlir::Value`` asks MLIR's ``getType()`` for another MLIR value; a
     ``std::vector<Foo>`` can hand back its ``Foo`` (``front()``), and a
     field of an outside value can be anything.
+
+    JS/TS: when no later segment is a call and the outside type had no
+    type arguments. ``c.signal.throwIfAborted()`` on an
+    ``AbortController`` reads a property the outside type declares,
+    so it stays outside; a call after the hop
+    (``this.tasks.get(id).abort()`` on a ``Map``) can hand back
+    anything.
     """
-    if _site_language(path) in _CPP_FAMILY:
+    language = _site_language(path)
+    if language in _CPP_FAMILY:
         return not result.type_args and all(s.endswith("()") for s in rest)
+    if language in _JS_FAMILY:
+        return not result.type_args and not any(s.endswith("()") for s in rest)
 
     return False
 
@@ -8276,6 +8286,15 @@ def _walk_type_text_uncached(
     return _walk_type_tokens(stripped, path, ctx)
 
 
+def _walk_type_parameter_at(token: str, path: str) -> bool:
+    """``_walk_is_type_parameter``, except that a JS/TS standard
+    global (``URL``) is a type in its own right, never a parameter."""
+    if token in _JS_GLOBAL_RECEIVERS and _site_language(path) in _JS_FAMILY:
+        return False
+
+    return _walk_is_type_parameter(token)
+
+
 def _walk_type_tokens(stripped: str, path: str, ctx: _WalkCtx) -> WalkResult:
     """The layers the tokens of an unwrapped type text name.
 
@@ -8304,7 +8323,7 @@ def _walk_type_tokens(stripped: str, path: str, ctx: _WalkCtx) -> WalkResult:
             continue
         if found:
             layers.append(found)
-        elif found is not None or _walk_is_type_parameter(token):
+        elif found is not None or _walk_type_parameter_at(token, path):
             is_open = True
     if layers:
         return WalkResult("typed", tuple(layers), is_open)
