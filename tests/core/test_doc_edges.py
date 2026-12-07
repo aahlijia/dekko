@@ -350,7 +350,7 @@ def test_broken_doc_links_routes_and_anchors_dangle() -> None:
     }
 
 
-def test_a_route_two_roots_hold_resolves_to_nothing(tmp_path: Path) -> None:
+def test_a_route_two_roots_hold_is_ambiguous(tmp_path: Path) -> None:
     for top in ("docs", "site"):
         (tmp_path / top / "guide").mkdir(parents=True)
         (tmp_path / top / "guide" / "start.md").write_text("# Start\n")
@@ -359,8 +359,52 @@ def test_a_route_two_roots_hold_resolves_to_nothing(tmp_path: Path) -> None:
 
     index = build_doc_index(tmp_path, docs, [])
 
-    assert not index.edges
+    assert _edges(index) == {
+        (
+            "README.md",
+            "docs/guide/start.md|site/guide/start.md",
+            "",
+            "AMBIGUOUS",
+        )
+    }
     assert not index.dangling
+
+
+def test_a_route_two_homes_hold_goes_to_the_one_in_its_folder(
+    tmp_path: Path,
+) -> None:
+    index = _tree(
+        tmp_path,
+        {
+            "docs/sdk/overview.mdx": '# O\n<Card href="/sdk/examples">\n',
+            "docs/sdk/examples.mdx": "# Examples\n",
+            "sdk/examples/README.md": "# Examples\n",
+        },
+    )
+
+    assert _edges(index) == {
+        ("docs/sdk/overview.mdx", "docs/sdk/examples.mdx", "", "INFERRED")
+    }
+
+
+def test_a_route_two_page_forms_hold_is_ambiguous(tmp_path: Path) -> None:
+    index = _tree(
+        tmp_path,
+        {
+            "guide/README.md": "# G\n[s](/guide/start)\n",
+            "guide/start.md": "# Start\n",
+            "guide/start/index.md": "# Start\n",
+        },
+    )
+
+    assert _edges(index) == {
+        (
+            "guide/README.md",
+            "guide/start.md|guide/start/index.md",
+            "",
+            "AMBIGUOUS",
+        )
+    }
 
 
 def test_a_one_segment_route_never_dangles(tmp_path: Path) -> None:

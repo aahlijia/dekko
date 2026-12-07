@@ -373,6 +373,13 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   `INFERRED` doc links. On obsidian-help `AMBIGUOUS` doc links fall
   from 5,207 to 187; `docs --stale` gains 184 `no such heading` rows
   from links that now reach a note.
+- **A docs-site route two pages answer to is no longer dropped.**
+  `/sdk/examples` matching both `docs/sdk/examples.mdx` and
+  `sdk/examples/README.md` linked nothing. It now goes to the page
+  under the linking doc's own top folder, tier `INFERRED`, or, when
+  that doesn't decide it (a root doc, or two page forms in one folder),
+  becomes an `AMBIGUOUS` link listing both, which `query docs` shows
+  on each.
 
 ### Changed
 - **A clean `docs --stale` run says so.** It prints `dekko: no stale

@@ -2237,7 +2237,11 @@ What counts as a link to another doc:
   that holds docs, as `.md`, `.mdx`, `.rst`, `/index.*` or
   `/README.md`. A page whose front matter gives it a route of its own
   (Docusaurus `slug: /start`, Jekyll `permalink: /about/team/`) answers
-  to that route too. It counts only when exactly one doc matches.
+  to that route too. When two docs match, the one under the linking
+  doc's own top folder wins, tier `INFERRED` (`/sdk/examples` from
+  `docs/sdk/overview.mdx` reaches `docs/sdk/examples.mdx`, not
+  `sdk/examples/README.md`); otherwise the link is `AMBIGUOUS` between
+  them.
 - A Sphinx doc name: an RST `:doc:` role, or an entry in a `toctree`
   (the RST directive, or a MyST `{toctree}` block in Markdown). These
   resolve like routes. One that is relative to its doc and finds no

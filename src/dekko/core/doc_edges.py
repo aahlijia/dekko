@@ -406,10 +406,10 @@ def _route(
         if base + form in targets.docs
     ]
     hits = list(dict.fromkeys([*pages, *_slug_hits(targets, route)]))
-    if len(hits) == 1:
-        return _edge(targets, at, cand, hits, cand.anchor)
+    if len(hits) > 1 and (home := _home(doc, hits)) is not None:
+        return _edge(targets, at, cand, [home], cand.anchor, tier=INFERRED)
     if hits:
-        return None
+        return _edge(targets, at, cand, hits, cand.anchor)
     if route.startswith("/"):
         missing = _route_should_exist(targets, route)
     else:
@@ -417,6 +417,20 @@ def _route(
     if not missing:
         return None
     return Broken(_with_anchor(route, cand.anchor), "missing")
+
+
+def _home(doc: str, hits: list[str]) -> str | None:
+    """The one route home under the linking doc's own top folder.
+
+    A docs site linking its own route means its own page, not a repo
+    folder's README that answers to the same path. A root doc has no
+    top folder, so its tie stays a tie.
+    """
+    top, sep, _ = doc.partition("/")
+    if not sep:
+        return None
+    under = [h for h in hits if h.startswith(top + "/")]
+    return under[0] if len(under) == 1 else None
 
 
 def _slug_hits(targets: DocTargets, route: str) -> list[str]:
