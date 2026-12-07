@@ -64,6 +64,12 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   nested type by its bare name.** A call such as `d->add_input()` on a
   `NodeDef*` there could land on an unrelated class's method through a
   same-named type nested in some other class.
+- **C++ nested namespace definitions.** Code inside `namespace a::b {`
+  is now named `a.b.X`, the same as code inside `namespace a {
+  namespace b {`. Before, its symbols carried a broken `a::b.X` owner,
+  so qualified calls and lookups by the dotted name could miss them.
+  Symbol ids under such namespaces change from `a::b.X` to `a.b.X`, so
+  notes anchored to the old ids need re-anchoring.
 
 ## [1.13.0] - 2026-11-19
 

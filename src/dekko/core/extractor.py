@@ -1083,6 +1083,12 @@ def _modifiers_keyword(def_node: Node, keyword: str) -> bool:
     return any(child.type == keyword for child in modifiers.children)
 
 
+# C++ container names written as a ``::`` path, read as one segment each.
+_CPP_PATH_NAMES = frozenset(
+    {"qualified_identifier", "nested_namespace_specifier"}
+)
+
+
 def _qualify(spec: LanguageSpec, def_node: Node) -> tuple[list[str], bool]:
     """Collect container names above a definition, outermost first.
 
@@ -1114,9 +1120,10 @@ def _qualify(spec: LanguageSpec, def_node: Node) -> tuple[list[str], bool]:
             name_node = node.child_by_field_name(name_field)
 
             if name_node is not None:
-                if name_node.type == "qualified_identifier":
-                    # ``class Op::Dataset {..}``: one segment per scope,
-                    # innermost first like the rest of the climb.
+                if name_node.type in _CPP_PATH_NAMES:
+                    # ``class Op::Dataset {..}`` or ``namespace a::b {..}``:
+                    # one segment per scope, innermost first like the rest
+                    # of the climb.
                     containers.extend(reversed(_cpp_decl_path(name_node)))
                 else:
                     containers.append(_strip_generics(_text(name_node)))

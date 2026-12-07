@@ -174,3 +174,46 @@ def test_construction_reaches_an_out_of_line_class(tmp_path: Path) -> None:
         if h.name == "DatasetBase"
     }
     assert subtypes == {"range.cc::d.RangeOp.Dataset"}
+
+
+def test_nested_namespace_definition_is_one_segment_each(
+    tmp_path: Path,
+) -> None:
+    fm = _extract(
+        tmp_path,
+        "namespace outer::inner {\n"
+        "class Gadget : public Base5 { int Spin() const { return 1; } };\n"
+        "}\n",
+    )
+    kinds = _kinds(fm)
+    assert kinds["outer.inner.Gadget"] == "class"
+    assert kinds["outer.inner.Gadget.Spin"] == "method"
+    assert not any("::" in q for q in kinds)
+
+
+def test_three_level_nested_namespace(tmp_path: Path) -> None:
+    fm = _extract(tmp_path, "namespace p::q::r { class Sprocket {}; }\n")
+    assert _kinds(fm)["p.q.r.Sprocket"] == "class"
+
+
+def test_call_reaches_a_function_in_a_nested_namespace(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "ns.cc").write_text(
+        "namespace outer::inner { void Whirl(); }\n"
+        "void outer::inner::Whirl() {}\n"
+        "namespace outer { void Crank() { inner::Whirl(); } }\n"
+    )
+    files, _ = map_repository(
+        tmp_path,
+        subpath=None,
+        excludes=(),
+        max_file_size=1_000_000,
+    )
+    qualnames = {s.qualname for f in files for s in f.symbols}
+    assert "outer.inner.Whirl" in qualnames
+    graph = resolve(files, root=tmp_path)
+    callees = {
+        e.callee for e in graph.edges if e.caller == "ns.cc::outer.Crank"
+    }
+    assert callees == {"ns.cc::outer.inner.Whirl"}

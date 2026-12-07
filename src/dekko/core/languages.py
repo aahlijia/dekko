@@ -1987,8 +1987,9 @@ _RUST_USE_SCOPE_VERSION = 1
 
 # Bump when ``extractor._qualify`` changes how it reads a C++ container
 # whose name is a qualified path (``class Op::Dataset {..}`` owns its
-# members as ``Op.Dataset``). Code outside the query loop below.
-_CPP_QUALIFIED_SCOPE_VERSION = 1
+# members as ``Op.Dataset``, ``namespace a::b {..}`` as ``a.b``). Code
+# outside the query loop below.
+_CPP_QUALIFIED_SCOPE_VERSION = 2
 
 
 def spec_fingerprint() -> str:
