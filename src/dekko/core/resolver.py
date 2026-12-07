@@ -4063,22 +4063,44 @@ def _java_member_type(
         or not _java_names_simple_type(call)
     ):
         return None
+    found, _ = _java_scope_type(call.name, caller, ctx, stop_at_open=True)
+
+    return found
+
+
+def _java_scope_type(
+    name: str, caller: Symbol, ctx: "_WalkCtx", *, stop_at_open: bool
+) -> tuple[Symbol | None, bool]:
+    """The type a Java simple name means through ``caller``'s enclosing
+    classes, and whether the search stopped unsettled.
+
+    At each level, innermost out (``_java_scope_levels``): a member type
+    ``name`` the level declares; else one exactly one in-repo supertype
+    declares; else the level itself when it is called ``name``. Two or
+    more at a level stop the search, and so does a supertype outside
+    the repo when ``stop_at_open`` is set (it may declare a ``name``
+    dekko can't see).
+
+    Returns:
+        ``(type, False)`` when a level settles it, ``(None, True)`` when
+        the search stopped, ``(None, False)`` when no level names it.
+    """
     for level in _java_scope_levels(caller, ctx) or ():
-        own = _java_member_types(level, call.name, ctx)
+        own = _java_member_types(level, name, ctx)
         if len(own) == 1:
-            return own[0]
+            return own[0], False
         supers, is_open = _java_scope_supertypes(level, ctx)
         inherited = [
-            m for s in supers for m in _java_member_types(s, call.name, ctx)
+            m for s in supers for m in _java_member_types(s, name, ctx)
         ]
         if len(inherited) == 1:
-            return inherited[0]
-        if own or inherited or is_open:
-            return None
-        if level.name == call.name:
-            return level
+            return inherited[0], False
+        if own or inherited or (is_open and stop_at_open):
+            return None, True
+        if level.name == name:
+            return level, False
 
-    return None
+    return None, False
 
 
 def _java_names_simple_type(call: RawCall | RawRef) -> bool:
@@ -7095,7 +7117,7 @@ def _walk_one_segment(
         return nested
     result, _ = _walk_bare_field(receiver, None, call, caller, ctx)
     if result.kind == "unknown":
-        named = _walk_java_type_name(receiver, call, ctx)
+        named = _walk_java_type_name(receiver, call, caller, ctx)
         if named is not None:
             return named
 
@@ -7103,17 +7125,20 @@ def _walk_one_segment(
 
 
 def _walk_java_type_name(
-    name: str, call: RawCall, ctx: _WalkCtx
+    name: str, call: RawCall, caller: Symbol | None, ctx: _WalkCtx
 ) -> WalkResult | None:
     """A Java receiver ``X`` in ``X.m(..)`` that names an in-repo type,
     walked as that type.
 
     Java reads a name as a variable before a type, so a parameter or
     local called ``X`` (``call.bound``) keeps it, and an ALL_CAPS name
-    is a constant. The type must be one the file declares, a
-    single-type import names, or the file's package holds: the
-    nearest-by-path guess would read ``System.getProperty(..)``
-    (``java.lang``, never imported) as some nested ``System`` type.
+    is a constant. A type is looked up first in the caller's enclosing
+    classes and the member types their supertypes declare
+    (``_java_scope_type``, outside of an anonymous class body), then
+    through imports: it must be one the file declares, a single-type
+    import names, or the file's package holds. The nearest-by-path
+    guess would read ``System.getProperty(..)`` (``java.lang``, never
+    imported) as some nested ``System`` type.
 
     Returns:
         A ``typed`` result with ``type_name`` set, else ``None``.
@@ -7125,6 +7150,16 @@ def _walk_java_type_name(
         or _JVM_CONSTANT_SEGMENT.fullmatch(name)
     ):
         return None
+    if caller is not None and not call.anonymous:
+        # A class extending a framework type still reads imports: its
+        # outside supertype rarely hides an imported in-repo type.
+        scoped, stopped = _java_scope_type(
+            name, caller, ctx, stop_at_open=False
+        )
+        if stopped:
+            return None
+        if scoped is not None:
+            return WalkResult("typed", ((scoped,),), type_name=True)
     found = _walk_type_token(name, call.path, ctx)
     if not found:
         return None

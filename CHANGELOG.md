@@ -79,6 +79,11 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   on another class's same-named method. A call through an interface's
   name never goes to an implementor, and `System.getProperty(..)` is
   not read as some nested in-repo `System` type.
+- **Java nested types inherited from a superclass work as call
+  qualifiers.** Inside `class Help extends Command`, `Options.none()`
+  now resolves to `Command.Options.none`, the way `new Options()`
+  already read; an enclosing class's own nested type is preferred too.
+  Before, such calls had no callers or landed on another `Options`.
 
 ### Changed
 - **Bare names in docs link only on evidence.** A name in inline code

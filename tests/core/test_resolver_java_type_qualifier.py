@@ -268,3 +268,101 @@ def test_same_count_overloads_tie_only_among_the_named_type(
     assert _rows(graph, "of") == [
         [f"{_APP}/Paths2.java::Paths2.of", f"{_APP}/Paths2.java::Paths2.of#2"]
     ]
+
+
+_CMD = (
+    "package app;\npublic class Cmd {\n"
+    "    Cmd(Options o) { }\n"
+    "    public static class Options {\n"
+    "        static Options none() { return null; }\n"
+    "    }\n}\n"
+)
+_HELP = (
+    "package use;\nimport app.Cmd;\nclass Help extends Cmd {\n"
+    "    Help() { super(Options.none()); }\n}\n"
+)
+_STRAY_OPTIONS = (
+    "package use;\nclass Options {\n"
+    "    static Options none() { return null; }\n}\n"
+)
+
+
+def test_a_qualifier_inherited_from_the_superclass_is_its_nested_type(
+    tmp_path: Path,
+) -> None:
+    graph = _graph(
+        tmp_path,
+        {
+            f"{_APP}/Cmd.java": _CMD,
+            f"{_USE}/Help.java": _HELP,
+            f"{_ROOT}/other/Options.java": _STRAY_OPTIONS.replace(
+                "package use", "package other"
+            ),
+        },
+    )
+    callees = _callees(graph, f"{_USE}/Help.java::Help.Help")
+    assert f"{_APP}/Cmd.java::Cmd.Options.none" in callees
+    assert not any("other/Options" in c for c in callees)
+
+
+def test_two_supertypes_with_the_nested_name_leave_it_to_the_ladder(
+    tmp_path: Path,
+) -> None:
+    flags = (
+        "package app;\npublic interface Flags {\n"
+        "    class Options {\n"
+        "        static Options none() { return null; }\n"
+        "    }\n}\n"
+    )
+    help_ = (
+        "package use;\nimport app.Cmd;\nimport app.Flags;\n"
+        "class Help extends Cmd implements Flags {\n"
+        "    Help() { super(Options.none()); }\n}\n"
+    )
+    graph = _graph(
+        tmp_path,
+        {
+            f"{_APP}/Cmd.java": _CMD,
+            f"{_APP}/Flags.java": flags,
+            f"{_USE}/Help.java": help_,
+        },
+    )
+    callees = _callees(graph, f"{_USE}/Help.java::Help.Help")
+    assert f"{_APP}/Cmd.java::Cmd.Options.none" not in callees
+    assert f"{_APP}/Flags.java::Flags.Options.none" not in callees
+
+
+def test_an_enclosing_classes_nested_type_beats_one_elsewhere(
+    tmp_path: Path,
+) -> None:
+    outer = (
+        "package app;\npublic class Outer {\n"
+        "    static class Inner {\n"
+        "        static Inner of(String s) { return null; }\n"
+        "    }\n"
+        '    void go() { Inner.of("x"); }\n}\n'
+    )
+    stray = (
+        "package app;\nclass Inner {\n"
+        "    static Inner of(String s) { return null; }\n}\n"
+    )
+    graph = _graph(
+        tmp_path,
+        {f"{_APP}/Outer.java": outer, f"{_APP}/Inner.java": stray},
+    )
+    callees = _callees(graph, f"{_APP}/Outer.java::Outer.go")
+    assert callees == {f"{_APP}/Outer.java::Outer.Inner.of"}
+
+
+def test_an_outside_superclass_still_reads_the_import(tmp_path: Path) -> None:
+    user = (
+        "package use;\nimport app.Ids;\nimport java.util.ArrayList;\n"
+        "class User extends ArrayList<String> {\n"
+        '    void go() { Ids.of("x"); }\n}\n'
+    )
+    graph = _graph(
+        tmp_path,
+        {f"{_APP}/Ids.java": _IDS, **_OTHERS, f"{_USE}/User.java": user},
+    )
+    callees = _callees(graph, f"{_USE}/User.java::User.go")
+    assert callees == {f"{_APP}/Ids.java::Ids.of"}
