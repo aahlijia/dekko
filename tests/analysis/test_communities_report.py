@@ -1,6 +1,7 @@
 """What the community listing derives on read: labels, cohesion,
 bridges, and where communities and directories disagree."""
 
+from collections import Counter
 from pathlib import Path
 
 from conftest import RepoFactory
@@ -311,3 +312,52 @@ def test_labels_naming_the_same_folder_both_add_their_hub() -> None:
     labels = label_groups([single, pair], ranked, [*single, *pair, "z/w.py"])
 
     assert labels == ["a (y.py)", "a + b (r.py)"]
+
+
+def test_a_scattered_label_takes_its_hub_from_the_top_files() -> None:
+    group = [f"a/{d}/{d}.py" for d in "bcdef"]
+    outside = ["x/o1.py", "y/o2.py", "z/o3.py"]
+    ranked = [*outside, *group]
+
+    labels = label_groups([[*group, *outside]], [ranked], [*group, *outside])
+
+    assert labels == ["a (x/o1.py)"]
+
+
+def test_a_pair_label_writes_an_outside_hub_as_its_path() -> None:
+    pair = ["hooks/h1.ts", "hooks/h2.ts", "utils/u1.ts", "utils/u2.ts"]
+    pair.append("state/app.ts")
+    single = ["utils/a.ts", "utils/b.ts", "utils/c.ts"]
+    ranked = [["state/app.ts", *pair[:4]], single]
+
+    labels = label_groups([pair, single], ranked, [*pair, *single])
+
+    assert labels == ["hooks + utils (state/app.ts)", "utils (a.ts)"]
+
+
+def _led_by_main(main_weight: int) -> list[str]:
+    group = ["markdown/a.go", "markdown/c.go", "slug/b.go", "slug/d.go"]
+    group.append("main.go")
+    inside = Counter(dict.fromkeys(group[:4], 2))
+    inside["main.go"] = main_weight
+    ranked = ["main.go", *group[:4]]
+
+    return label_groups([group], [ranked], group, [inside])
+
+
+def test_a_hub_led_group_names_its_outside_hub() -> None:
+    assert _led_by_main(8) == ["markdown + slug (./main.go)"]
+
+
+def test_a_hub_below_half_the_weight_is_not_added() -> None:
+    assert _led_by_main(2) == ["markdown + slug"]
+
+
+def test_an_outside_hub_path_keeps_its_first_folder_and_name() -> None:
+    group = [f"module/{d}/{d.upper()}.java" for d in "abcde"]
+    outside = ["core/x/y/z/Hub.java", "p/P.java", "q/Q.java"]
+    every = [*outside, *group]
+
+    labels = label_groups([every], [every], every)
+
+    assert labels == ["module (core/…/Hub.java)"]

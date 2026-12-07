@@ -317,6 +317,14 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
 - **A folder outline sizes its docs.** The `full ≈` figure counted only
   the code files, so a docs folder read `(2258%)`; it now adds the docs
   it lists.
+- **A community label's file is one of its `top:` files.** The file a
+  label adds is now the first `top:` file inside the folder it names,
+  else the first `top:` file, written as a short path when it sits
+  outside the folders the label names (`hooks + utils
+  (state/AppState.tsx)`, not `(AppState.tsx)`). A community held
+  together by one file outside its folders, carrying half the link
+  weight inside it, names that file (`markdown + slug (./main.go)`).
+  Doc communities follow the same rule.
 
 ### Changed
 - **A clean `docs --stale` run says so.** It prints `dekko: no stale

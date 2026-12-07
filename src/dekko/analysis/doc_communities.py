@@ -38,7 +38,10 @@ def describe(index: MapIndex, *, tests: bool = False) -> comm.Report:
     )
     groups = [g for g in stored if len(g) >= comm._MIN_FILES]
     labels = comm.label_groups(
-        groups, [_by_links(graph, g) for g in groups], nodes
+        groups,
+        [_by_links(graph, g) for g in groups],
+        nodes,
+        [comm._inside_weight(g, edges) for g in groups],
     )
     listed = [
         comm.Community(

@@ -296,6 +296,24 @@ def test_doc_communities_leave_tables_of_contents_out(
     assert "SUMMARY.md" not in out
 
 
+def test_doc_community_names_an_outside_doc_that_leads_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Every link runs through start/intro.md; the guides are the majority.
+    back = "[s](../start/intro.md)"
+    files = {f"guide/g{n}.md": f"# g\n\n{back}\n" for n in range(3)}
+    files["notes/x.md"] = files["extra/y.md"] = f"# o\n\n{back}\n"
+    files["start/intro.md"] = "# s\n\n[x](../notes/x.md) [y](../extra/y.md)\n"
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text)
+    assert cli.main(["map", str(tmp_path), "--quiet"]) == 0
+
+    _, out, _ = _run(capsys, "communities", "--docs", "--root", str(tmp_path))
+
+    assert "#1 guide (start/intro.md)  6 docs, cohesion 1.00" in out
+
+
 def test_communities_of_one_doc(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

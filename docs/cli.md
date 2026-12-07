@@ -1972,10 +1972,15 @@ Each community row shows:
   (`core + api`), as long as the second has at least half as many as
   the first. One folder with twice the files of any other gets its
   name alone. When the files scatter, it's the last majority
-  folder plus the busiest file inside it (`app (server.py)`). Folders
-  every label starts with, like `src/myapp/`, are left off. When two
-  labels name the same folder (`analysis` and `analysis + render`),
-  each gets its busiest file added so you can tell them apart.
+  folder plus its hub: the busiest of the three `top:` files inside
+  it (`app (server.py)`), or the first `top:` file written as a path
+  when none is (`utils (bootstrap/state.ts)`). When one file carries
+  half the link weight inside a community and sits outside the
+  folders the label names, the label adds it (`markdown + slug
+  (./main.go)`). Folders every label starts with, like `src/myapp/`,
+  are left off. When two labels name the same folder (`analysis` and
+  `analysis + render`), each gets its hub added so you can tell them
+  apart.
 - **files and symbols**, the three files with the most weight inside
   it (`top:`), and the three symbols the most other files call or
   reference (`key:`). A helper only its own file calls doesn't make

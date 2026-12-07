@@ -335,7 +335,7 @@ def _listed(index: MapIndex, tests: bool) -> _Listed:
     groups = [g for g in stored if len(g) >= _MIN_FILES]
     inside = [_inside_weight(g, edges) for g in groups]
     ranked = [_ranked(w) or g for g, w in zip(groups, inside)]
-    labels = label_groups(groups, ranked, nodes)
+    labels = label_groups(groups, ranked, nodes, inside)
     return _Listed(nodes, edges, stored, groups, inside, labels)
 
 
@@ -411,7 +411,10 @@ def describe(index: MapIndex, *, tests: bool) -> Report:
 
 
 def label_groups(
-    groups: list[list[str]], ranked: list[list[str]], paths: list[str]
+    groups: list[list[str]],
+    ranked: list[list[str]],
+    paths: list[str],
+    inside: list[Counter[str]] | None = None,
 ) -> list[str]:
     """A directory-based name for each group.
 
@@ -419,6 +422,8 @@ def label_groups(
         groups: The groups to name.
         ranked: Each group's files, most weight inside it first.
         paths: Every file in the view, to find the prefix they share.
+        inside: Each member's weight inside its group (see
+            ``_inside_weight``); ``None`` treats no group as hub-led.
 
     The directory prefix every path shares is dropped. From the top,
     a directory holding at least half the group's files is taken and
@@ -427,11 +432,17 @@ def label_groups(
     that hold half together name the group ``a + b``, if the second
     is at least half the first and nothing else ties it; one directory
     with twice the files of any other and a third of the group names
-    it alone. Otherwise the files scatter there, so the hub (the
-    heaviest file in the directory taken) is added (``src (cli.py)``),
-    or names the group alone when they scatter from the top. When two
-    or more directories are named, the leading folders they all share
-    are dropped too. Groups that still share a name, or name a folder
+    it alone. Otherwise the files scatter there, so the hub is added
+    (``src (cli.py)``), or names the group alone when they scatter
+    from the top. The hub is a ``top:`` file: the first of them inside
+    the one directory named, else the first, written as a short path
+    when it sits outside every named directory so the label does not
+    claim it lives there (``utils (state/app.ts)``). A plain directory
+    label whose hub sits outside it and carries half the weight inside
+    the group adds the hub too, since that one file is what holds the
+    group together (``markdown + slug (./main.go)``). When two or more
+    directories are named, the leading folders they all share are
+    dropped too. Groups that still share a name, or name a folder
     another label names too, get their hub added, as its path when the
     name already holds it.
     """
@@ -440,29 +451,73 @@ def label_groups(
     prefix = _named_prefix(
         [d for dirs, scattered in names if not scattered for d in dirs]
     )
-    labels, hubs = [], []
-    for (dirs, scattered), files in zip(names, ranked):
-        hub = _hub(files, skip, dirs[0] if len(dirs) == 1 else None)
+    weights = inside or [Counter()] * len(groups)
+    labels, hubs, texts = [], [], []
+    for (dirs, scattered), files, weight in zip(names, ranked, weights):
+        hub = _hub(files, skip, dirs)
+        text = _hub_text(hub, skip, dirs)
+        label = _text(dirs, scattered, text, prefix)
+        if (
+            not scattered
+            and _outside(hub, skip, dirs)
+            and _hub_led(hub, weight)
+        ):
+            label = f"{label} ({text})"
         hubs.append(hub)
-        labels.append(_text(dirs, scattered, hub, prefix))
+        texts.append(text)
+        labels.append(label)
     seen = Counter(labels)
     named = Counter(d for dirs, _ in names for d in set(dirs))
     return [
-        _distinct(label, hub, skip)
+        _distinct(label, hub, skip, text)
         if seen[label] > 1
         or (not scattered and any(named[d] > 1 for d in dirs))
         else label
-        for label, hub, (dirs, scattered) in zip(labels, hubs, names)
+        for label, hub, text, (dirs, scattered) in zip(
+            labels, hubs, texts, names
+        )
     ]
 
 
-def _hub(files: list[str], skip: int, directory: str | None) -> str:
-    """The heaviest of ``files`` inside ``directory``, if one is."""
-    if directory is not None:
-        for path in files:
-            if _under(path, skip, directory):
+def _hub(files: list[str], skip: int, dirs: list[str]) -> str:
+    """The first of the ``top:`` files inside the one directory named,
+    else the first ``top:`` file."""
+    if len(dirs) == 1:
+        for path in files[:_TOP_FILES]:
+            if _under(path, skip, dirs[0]):
                 return path
     return files[0]
+
+
+def _outside(hub: str, skip: int, dirs: list[str]) -> bool:
+    """Whether ``hub`` sits outside every named directory."""
+    return bool(dirs) and not any(_under(hub, skip, d) for d in dirs)
+
+
+def _hub_led(hub: str, inside: Counter[str]) -> bool:
+    """Whether ``hub`` carries at least half the weight inside its
+    group."""
+    # The inside counter holds each edge at both of its ends.
+    total = sum(inside.values())
+    return total > 0 and inside[hub] * 4 >= total
+
+
+def _hub_text(hub: str, skip: int, dirs: list[str]) -> str:
+    """The hub as a label shows it: its file name inside a named
+    directory, else its path from the deepest folder it shares with
+    them, keeping at least one folder (``./name`` at the top)."""
+    if not _outside(hub, skip, dirs):
+        return posixpath.basename(hub)
+    rel = hub.split("/")[skip:]
+    if len(rel) == 1:
+        return f"./{rel[0]}"
+    shared = min(
+        len(posixpath.commonprefix([rel[:-1], d.split("/")])) for d in dirs
+    )
+    rel = rel[min(shared, len(rel) - 2) :]
+    if len(rel) <= 2:
+        return "/".join(rel)
+    return f"{rel[0]}/…/{rel[-1]}"
 
 
 def _named_prefix(dirs: list[str]) -> int:
@@ -473,9 +528,8 @@ def _named_prefix(dirs: list[str]) -> int:
     return _shared_depth(dirs) if len(dirs) >= 2 else 0
 
 
-def _text(dirs: list[str], scattered: bool, hub: str, prefix: int) -> str:
+def _text(dirs: list[str], scattered: bool, name: str, prefix: int) -> str:
     shown = [_short("/".join(d.split("/")[prefix:])) for d in dirs]
-    name = posixpath.basename(hub)
     if not scattered:
         return " + ".join(shown)
     if not dirs or len(dirs[0].split("/")) <= prefix:
@@ -483,16 +537,18 @@ def _text(dirs: list[str], scattered: bool, hub: str, prefix: int) -> str:
     return f"{shown[0]} ({name})"
 
 
-def _distinct(label: str, hub: str, skip: int) -> str:
-    """``label`` told apart by its hub: the file name, or its path when
-    the file name is already in the label."""
+def _distinct(label: str, hub: str, skip: int, text: str) -> str:
+    """``label`` told apart by its hub: ``text``, or the hub's path when
+    the label already ends with its bare file name."""
     name = posixpath.basename(hub)
     where = _short("/".join(hub.split("/")[skip:]))
-    if label == name:
+    if label in (name, text):
         return where
-    if label.endswith(f" ({name})"):
+    if label.endswith(f" ({text})"):
+        if text != name:
+            return label
         return f"{label[: -len(name) - 3]} ({where})"
-    return f"{label} ({name})"
+    return f"{label} ({text})"
 
 
 def _name(group: list[str], skip: int) -> tuple[list[str], bool]:
