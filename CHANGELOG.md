@@ -116,6 +116,15 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   `paths` key in any `tsconfig*.json` or `jsconfig*.json` could name it
   (or it starts with `~`, `#` or `@/`), in which case it is read as
   before.
+- **Calls on JS/TS variables follow the type their declaration names.**
+  `const gate = new FlushGate()` then `gate.enqueue(..)` now reaches
+  `FlushGate.enqueue` instead of staying ambiguous among every
+  `enqueue`, and a call on a variable holding an outside type
+  (`const m = new Map()`, `let c: AbortController | undefined`,
+  `const r = await fetch(u)`, `x as Foo`) is external instead of
+  landing on a same-named in-repo method. Locals and module-level
+  variables both count; an inner declaration, loop variable or
+  parameter of the same name hides the outer one.
 
 ### Changed
 - **Bare names in docs link only on evidence.** A name in inline code

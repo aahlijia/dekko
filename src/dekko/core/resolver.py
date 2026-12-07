@@ -7140,6 +7140,16 @@ def _settled_before_lookup(
     return False
 
 
+def _walk_non_null_local(call: RawCall, ctx: _WalkCtx) -> WalkResult | None:
+    """A TS ``x!`` receiver read through ``x``'s declaration only
+    (``let c: AbortController | undefined`` then ``c!.abort()``)."""
+    receiver = call.receiver or ""
+    if not receiver.endswith("!") or not _WALK_PLAIN_NAME.match(receiver[:-1]):
+        return None
+
+    return _walk_local_type(call, ctx)
+
+
 def _walk_one_segment(
     call: RawCall, caller: Symbol | None, ctx: _WalkCtx
 ) -> WalkResult:
@@ -7156,7 +7166,7 @@ def _walk_one_segment(
     """
     receiver = call.receiver or ""
     if not _WALK_PLAIN_NAME.match(receiver):
-        return _WALK_UNKNOWN
+        return _walk_non_null_local(call, ctx) or _WALK_UNKNOWN
     declared = _walk_declared_receiver(receiver, call, caller, ctx)
     if declared is not None:
         return declared
@@ -7462,13 +7472,39 @@ def _walk_jvm_declared(
 def _walk_local_type(call: RawCall, ctx: _WalkCtx) -> WalkResult | None:
     """The walk from the declared type of a call's local receiver head.
 
-    ``None`` when the extractor recorded no type for it (only C++
-    records one: ``mlir::ShapedType t = ..``, ``auto t = cast<T>(..)``).
+    ``None`` when the extractor recorded no type for it (C++ records
+    one: ``mlir::ShapedType t = ..``, ``auto t = cast<T>(..)``; JS/TS
+    too, see ``_walk_js_local_type``).
     """
-    if not call.receiver_type or _site_language(call.path) not in _CPP_FAMILY:
+    if not call.receiver_type:
+        return None
+    language = _site_language(call.path)
+    if language in _JS_FAMILY:
+        return _walk_js_local_type(call, ctx)
+    if language not in _CPP_FAMILY:
         return None
 
     return _walk_type_text(call.receiver_type, call.path, ctx)
+
+
+def _walk_js_local_type(call: RawCall, ctx: _WalkCtx) -> WalkResult | None:
+    """The walk from a JS/TS local or module-level variable's declared
+    type (``const g = new Gate()``, ``let c: AbortController``).
+
+    ``None`` leaves the call to the rungs that ran before: when the
+    walk can't read the type, and when it reads as outside the repo
+    but may name a repo type the walk can't see (a script file's
+    unimported type, see ``_js_param_names_repo``).
+    """
+    result = _walk_type_text(call.receiver_type, call.path, ctx)
+    if result.kind == "unknown":
+        return None
+    if result.kind == "foreign" and _js_param_names_repo(
+        call.receiver_type, call.path, ctx
+    ):
+        return None
+
+    return result
 
 
 def _walk_python_self(

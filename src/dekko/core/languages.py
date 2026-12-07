@@ -1995,6 +1995,12 @@ _RUST_USE_SCOPE_VERSION = 1
 # outside the query loop below.
 _CPP_QUALIFIED_SCOPE_VERSION = 2
 
+# Bump when ``extractor._JsLocals`` changes which JS/TS variable
+# declarations give a call's receiver a type (``RawCall.receiver_type``):
+# the initializers read, the scopes, which declaration wins. Code
+# outside the query.
+_JS_LOCAL_TYPE_VERSION = 1
+
 
 def spec_fingerprint() -> str:
     """Hash every extraction spec, both tiers, into one invalidation key.
@@ -2018,8 +2024,9 @@ def spec_fingerprint() -> str:
     ``_JAVA_CTOR_REF_VERSION``, ``_JAVA_TYPED_ARG_VERSION``,
     ``_JAVA_ANONYMOUS_BODY_VERSION``, ``_JAVA_RECEIVER_TYPE_VERSION``,
     ``_JAVA_RECEIVER_INIT_VERSION``, ``_CPP_LOCAL_TYPE_VERSION``,
-    ``_KOTLIN_GENERIC_CALL_VERSION``, ``_RUST_USE_SCOPE_VERSION`` and
-    ``_CPP_QUALIFIED_SCOPE_VERSION``, which
+    ``_KOTLIN_GENERIC_CALL_VERSION``, ``_RUST_USE_SCOPE_VERSION``,
+    ``_CPP_QUALIFIED_SCOPE_VERSION`` and ``_JS_LOCAL_TYPE_VERSION``,
+    which
     each cover one piece of dispatch/recovery logic that lives outside any
     ``LanguageSpec`` (see those constants' own comments), plus every
     Tier-2 row (``tier2.TIER2_SPECS``), so editing a row re-extracts
@@ -2061,6 +2068,7 @@ def spec_fingerprint() -> str:
         f"kotlin_generic_call={_KOTLIN_GENERIC_CALL_VERSION}",
         f"rust_use_scope={_RUST_USE_SCOPE_VERSION}",
         f"cpp_qualified_scope={_CPP_QUALIFIED_SCOPE_VERSION}",
+        f"js_local_type={_JS_LOCAL_TYPE_VERSION}",
     ]
     for spec in TIER1_SPECS:
         for f in fields(spec):

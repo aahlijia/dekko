@@ -2,6 +2,7 @@
 
 import bisect
 import re
+from collections.abc import Iterable
 from functools import lru_cache, partial
 from pathlib import Path
 from typing import Callable, NamedTuple
@@ -1811,7 +1812,11 @@ def _collect_calls(
     calls: list[RawCall] = []
     # Pattern variable names per Java function (``_java_pattern_names``).
     patterns: dict[int, frozenset[str]] = {}
-    cpp_locals = _CppLocals(spec, root)
+    local_types = (
+        _JsLocals(spec, root, bindings, defs)
+        if spec.name in _JS_FAMILY_SPECS
+        else _CppLocals(spec, root)
+    )
     for _, caps in _run_query(spec.grammar, spec.call_query, root):
         callee = _one(caps, "callee")
         if callee is None:
@@ -1834,7 +1839,7 @@ def _collect_calls(
         if call is None:
             continue
         _tag_bound(spec, call, callee, bindings)
-        _tag_call_scope(spec, call, callee, cpp_locals, patterns)
+        _tag_call_scope(spec, call, callee, local_types, patterns)
         if (
             spec.name == "java"
             and call_node is not None
@@ -1955,7 +1960,7 @@ def _tag_call_scope(
     spec: LanguageSpec,
     call: RawCall,
     node: Node,
-    cpp_locals: "_CppLocals",
+    local_types: "_CppLocals | _JsLocals",
     patterns: dict[int, frozenset[str]],
 ) -> None:
     """Set what a call's language reads off the scope it sits in.
@@ -1963,14 +1968,21 @@ def _tag_call_scope(
     Java: whether it is inside an anonymous class body
     (``RawCall.anonymous``), and the declared type of a receiver that
     is a parameter or a local (``RawCall.receiver_type``). C++: the
-    declared type of a local receiver head.
+    declared type of a local receiver head. JS/TS: the declared type
+    of a local or module-level receiver head.
     """
     if spec.name == "java":
         call.anonymous = _java_in_anonymous_body(node)
         call.receiver_type = _java_receiver_type(call, node, patterns)
         call.receiver_init = _java_receiver_init(call, node)
     elif spec.name == "cpp" and call.bound == "local" and call.receiver:
-        call.receiver_type = cpp_locals.receiver_type(call, node)
+        call.receiver_type = local_types.receiver_type(call, node)
+    elif (
+        spec.name in _JS_FAMILY_SPECS
+        and call.bound in ("local", None)
+        and call.receiver
+    ):
+        call.receiver_type = local_types.receiver_type(call, node)
 
 
 def _java_receiver_type(
@@ -2105,6 +2117,197 @@ class _CppLocals:
             self._table = _cpp_local_types(self._spec, self._root)
 
         return _cpp_receiver_type(self._table, call, node)
+
+
+class _JsLocals:
+    """A JS/TS file's variable declarations, read on the first call
+    that needs them (``_js_local_types``)."""
+
+    def __init__(
+        self,
+        spec: LanguageSpec,
+        root: Node,
+        bindings: dict[str, list[_Binding]],
+        defs: list[tuple[Node, Symbol]],
+    ) -> None:
+        self._spec = spec
+        self._root = root
+        self._bindings = bindings
+        self._defs = defs
+        self._table: dict[str, list[_LocalType]] | None = None
+
+    def receiver_type(self, call: RawCall, node: Node) -> str | None:
+        """The declared type of ``call``'s receiver head (``!`` dropped)."""
+        if self._table is None:
+            self._table = self._build()
+        head = _callee_head(call.text).rstrip("!")
+
+        return _js_receiver_type(
+            self._table.get(head, ()),
+            self._bindings.get(head, ()),
+            call.bound,
+            node.start_byte,
+        )
+
+    def _build(self) -> dict[str, list[_LocalType]]:
+        table = _js_local_types(self._spec, self._root)
+        if not _js_fetch_is_global(self._spec, self._root, self, table):
+            for entries in table.values():
+                entries[:] = [
+                    (*e[:3], None) if e[3] == _JS_FETCH_TYPE else e
+                    for e in entries
+                ]
+        return table
+
+    def declares(self, name: str) -> bool:
+        """Whether a parameter, nested binding or definition is ``name``."""
+        return name in self._bindings or any(
+            sym.name == name for _, sym in self._defs
+        )
+
+
+# Every variable declarator with a plain name.
+_JS_DECL_QUERY = "(variable_declarator name: (identifier) @name) @decl"
+
+# Every name an ES import binds.
+_JS_IMPORT_NAME_QUERY = """
+(import_specifier name: (identifier) @name)
+(import_specifier alias: (identifier) @name)
+(import_clause (identifier) @name)
+(namespace_import (identifier) @name)
+"""
+
+# Wrappers an initializer's value is read through.
+_JS_VALUE_WRAPPERS = frozenset(
+    {"await_expression", "parenthesized_expression", "non_null_expression"}
+)
+
+# ``e as T`` targets that say nothing about the value.
+_JS_UNTYPED_CASTS = frozenset({"const", "any", "unknown"})
+
+# What a global ``fetch(..)`` resolves to.
+_JS_FETCH_TYPE = "Response"
+
+# The module scope's byte span: it holds every call in the file.
+_JS_MODULE_SPAN = (-1, 1 << 62)
+
+
+def _js_local_types(
+    spec: LanguageSpec, root: Node
+) -> dict[str, list[_LocalType]]:
+    """Every JS/TS variable declaration in the file, keyed by name.
+
+    ``const``/``let`` are scoped to their block, ``var`` to its
+    function, and a declaration outside every scope to the module
+    (``_JS_MODULE_SPAN``). The type is the annotation as written, else
+    what the initializer names (``_js_value_type``), else ``None``,
+    which still shadows an outer typed declaration.
+    """
+    fn_scopes = spec.binding_function_scopes
+    all_scopes = fn_scopes + spec.binding_block_scopes
+    out: dict[str, list[_LocalType]] = {}
+    for _, caps in _run_query(spec.grammar, _JS_DECL_QUERY, root):
+        decl = _one(caps, "decl")
+        name = _one(caps, "name")
+        if decl is None or name is None or decl.parent is None:
+            continue
+        var = decl.parent.type == "variable_declaration"
+        scope = _scope_above(decl.parent, fn_scopes if var else all_scopes)
+        start, end = (
+            (scope.start_byte, scope.end_byte)
+            if scope is not None
+            else _JS_MODULE_SPAN
+        )
+        out.setdefault(_text(name), []).append(
+            (decl.start_byte, start, end, _js_declared_type(decl))
+        )
+    return out
+
+
+def _js_declared_type(decl: Node) -> str | None:
+    """The type one JS/TS declarator gives its name, or ``None``."""
+    annotation = decl.child_by_field_name("type")
+    if annotation is not None:
+        return _text(annotation).lstrip(":").strip() or None
+
+    return _js_value_type(decl.child_by_field_name("value"))
+
+
+def _js_value_type(value: Node | None) -> str | None:
+    """The type an initializer names: ``new X<A>(..)`` gives ``X<A>``,
+    ``e as T`` gives ``T``, ``fetch(..)`` gives ``Response`` (dropped
+    later when the file binds its own ``fetch``). ``await``,
+    parentheses and ``!`` are looked through."""
+    while value is not None and value.type in _JS_VALUE_WRAPPERS:
+        value = value.named_children[0] if value.named_children else None
+    if value is None:
+        return None
+    if value.type == "as_expression" and value.named_child_count == 2:
+        written = _text(value.named_children[1])
+        return None if written in _JS_UNTYPED_CASTS else written
+    if value.type == "new_expression":
+        ctor = value.child_by_field_name("constructor")
+        args = value.child_by_field_name("type_arguments")
+        if ctor is None or ctor.type not in (
+            "identifier",
+            "member_expression",
+        ):
+            return None
+        return _text(ctor) + (_text(args) if args is not None else "")
+    if value.type == "call_expression":
+        fn = value.child_by_field_name("function")
+        if fn is not None and _text(fn) == "fetch":
+            return _JS_FETCH_TYPE
+
+    return None
+
+
+def _js_fetch_is_global(
+    spec: LanguageSpec,
+    root: Node,
+    locals_: _JsLocals,
+    table: dict[str, list[_LocalType]],
+) -> bool:
+    """Whether ``fetch`` in this file can only be the global one: the
+    file neither declares, defines, binds nor imports that name."""
+    if "fetch" in table or locals_.declares("fetch"):
+        return False
+
+    return not any(
+        _text(node) == "fetch"
+        for _, caps in _run_query(spec.grammar, _JS_IMPORT_NAME_QUERY, root)
+        for node in caps.get("name", [])
+    )
+
+
+def _js_receiver_type(
+    entries: Iterable[_LocalType],
+    claims: Iterable[_Binding],
+    bound: str | None,
+    at: int,
+) -> str | None:
+    """The type the declaration in force at byte ``at`` gives a name.
+
+    The innermost declaration whose scope holds ``at`` wins (the latest
+    one in a tie). An unbound head reads a module-level declaration
+    only. A local head reads a declaration only when its scope is the
+    innermost binding claim's, so a for-of, catch or destructured local
+    the table doesn't type gives ``None`` rather than an outer
+    declaration's type.
+    """
+    inside = [e for e in entries if e[1] <= at < e[2]]
+    if not inside:
+        return None
+    best = min(inside, key=lambda e: (e[2] - e[1], -e[0]))
+    module = best[1] == _JS_MODULE_SPAN[0]
+    if bound is None:
+        return best[3] if module else None
+    held = [c for c in claims if c[0] <= at < c[1]]
+    if not held or module:
+        return None
+    inner = min(held, key=lambda c: c[1] - c[0])
+
+    return best[3] if inner[0] == best[1] else None
 
 
 # Where C++ declares a typed local, and its scope's captures.

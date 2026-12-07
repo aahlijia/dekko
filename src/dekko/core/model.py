@@ -258,7 +258,12 @@ class RawCall:
             as written. C++: when that head is a local (``bound ==
             "local"``: ``mlir::ShapedType``, ``const OpContext*``), or
             the target of a cast it was initialized from (``auto t =
-            cast<T>(..)`` records ``T``). Java: when the receiver is one
+            cast<T>(..)`` records ``T``). JS/TS: when that head is a
+            local, or an unbound name declared at module level, whose
+            declaration carries an annotation (``let c:
+            AbortController | undefined``) or an initializer that names
+            a type (``new Gate<M>()``, ``e as Foo``, ``await
+            fetch(..)`` as ``Response``). Java: when the receiver is one
             plain name bound to a parameter or a local
             (``MultipartConfigElement``, ``Map<String, String>``,
             ``var``), or the head of a chain whose calls take no
@@ -267,8 +272,8 @@ class RawCall:
             says nothing (``auto x = f()``, an untyped lambda
             parameter other than ``(x)`` passed last right after
             ``X.class`` to a Java method, which is an ``X``), the head
-            is neither, or the language doesn't record it (only C++ and
-            Java do).
+            is neither, or the language doesn't record it (only C++,
+            Java and JS/TS do).
             Read by the resolver's receiver walk, like a typed
             parameter.
         receiver_init: Java only: the class a local receiver is built
