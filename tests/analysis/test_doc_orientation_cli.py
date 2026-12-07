@@ -86,9 +86,9 @@ def test_outline_of_a_doc_is_its_heading_tree(
     lines = out.splitlines()
     assert lines[0] == (
         "outline: docs/guide/setup.md  [markdown]  "
-        "2 sections · 1 code link · 2 doc links"
+        "2 sections · 1 code link · 3 doc links"
     )
-    assert lines[1] == "  1-6  Setup  (2 doc)"
+    assert lines[1] == "  1-6  Setup  (3 doc)"
     assert lines[2] == "    7-9  Usage  (1 code)"
 
 
@@ -455,6 +455,22 @@ def test_query_docs_on_a_doc_lists_what_links_to_it(
         "docs/guide/setup.md:1  Setup  → #example-1",
         "docs/index.mdx:1  Welcome  → #custom-id",
     ]
+
+
+def test_query_docs_never_shows_a_heading_a_link_missed(
+    site: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, _ = _run(
+        capsys,
+        "query",
+        "docs",
+        "docs/features/rules.mdx",
+        "--root",
+        str(site),
+    )
+
+    assert code == 0
+    assert "#nope" not in out
 
 
 def test_outline_keeps_what_fits_of_a_level_too_big_to_show_whole(

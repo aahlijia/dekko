@@ -225,6 +225,23 @@ def test_link_labels_are_kept() -> None:
     assert link.shape == "path"
 
 
+def test_a_link_wrapped_across_lines_is_read_from_its_tail() -> None:
+    text = "# S\nSee [Agent\nProfiles](./profiles.md) and [x](y.md).\n"
+
+    links = [(c.line, c.text, c.label) for c in _cands("a.md", text)]
+
+    assert (3, "./profiles.md", "") in links
+    assert (3, "y.md", "x") in links
+
+
+def test_a_closing_bracket_after_a_whole_link_is_no_tail() -> None:
+    text = "# S\n[a](b.md) then ](c.md)\n"
+
+    targets = {c.text for c in _cands("a.md", text) if c.kind == "link"}
+
+    assert targets == {"b.md"}
+
+
 def test_rst_links() -> None:
     text = "T\n=\n\nSee `the walker <src/walker.py>`_ now.\n"
 

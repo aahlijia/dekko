@@ -18,6 +18,18 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   holding that block id. `[[text]](https://...)`, a Markdown link whose
   text has brackets, is no longer read as a wikilink. On a large vault
   this removes thousands of false `docs --stale` rows.
+- **Links written for the rendered site reach their docs.** A link to
+  the built page (`ch04-01-ownership.html#the-stack`, `sub/index.html`
+  for `sub/README.md`) or a pretty URL with no extension (`./setup`,
+  `./guide/`) now links the doc it is built from, so an mdBook or
+  docs-site repo gets its doc graph and doc communities. A `.html` link
+  with no source doc behind it is never reported as missing.
+- **A link whose heading is gone still links its doc.** `[x](b.md#gone)`
+  reports `no such heading` as before, and now also keeps the link to
+  `b.md` (shown without the dead anchor), so the doc graph doesn't lose
+  it. Docs in test folders keep these links too, still with no row.
+- **Links wrapped across two lines are read.** `[Agent\nProfiles](./x.md)`
+  links from its second line instead of being skipped.
 
 ## [1.13.0] - 2026-11-19
 

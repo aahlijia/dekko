@@ -44,6 +44,7 @@ _HTML_ID_RE = re.compile(
 )
 # An Obsidian block id: ``^id`` ending a line, alone or after text.
 _BLOCK_ID_RE = re.compile(r"(?:^|\s)\^([A-Za-z0-9-]+)\s*$")
+_HTML_PAGE_RE = re.compile(r"\.html?$", re.IGNORECASE)
 _MD_LINK_TEXT_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
@@ -89,6 +90,10 @@ class Broken:
 
     text: str
     why: str
+
+
+# What one link gives: an edge, a broken link, or both.
+_Verdict = DocEdge | Broken | list[DocEdge | Broken]
 
 
 # Folders whose docs are test material (fixtures, test notes). Wider
@@ -273,7 +278,7 @@ def _add_heading(targets: DocTargets, at: int, section: DocSection) -> None:
 
 def resolve(
     targets: DocTargets, at: int, doc: str, cand: Candidate
-) -> DocEdge | Broken | None:
+) -> list[DocEdge | Broken] | None:
     """What a link candidate means as a doc link.
 
     Args:
@@ -283,20 +288,24 @@ def resolve(
         cand: The candidate.
 
     Returns:
-        An edge, a broken link, or ``None`` when the candidate is not a
-        link to a doc (code rules take it from there) or is one that
-        resolves to nothing worth reporting.
+        The edges and broken links it gives (a link whose file exists
+        but whose heading is gone gives both), or ``None`` when the
+        candidate is not a link to a doc (code rules take it from
+        there). An empty list is a doc link worth nothing to report.
     """
     verdict = _verdict(targets, at, doc, cand)
-    if isinstance(verdict, Broken) and is_test_doc(doc):
-        # Test fixtures plant broken links on purpose.
+    if verdict is None:
         return None
-    return verdict
+    found = verdict if isinstance(verdict, list) else [verdict]
+    if is_test_doc(doc):
+        # Test fixtures plant broken links on purpose.
+        found = [v for v in found if not isinstance(v, Broken)]
+    return found
 
 
 def _verdict(
     targets: DocTargets, at: int, doc: str, cand: Candidate
-) -> DocEdge | Broken | None:
+) -> _Verdict | None:
     if cand.kind == "wiki":
         return _wiki(targets, at, doc, cand)
     if cand.kind == "route":
@@ -310,7 +319,7 @@ def _verdict(
 
 def _link(
     targets: DocTargets, at: int, doc: str, cand: Candidate
-) -> DocEdge | Broken | None:
+) -> _Verdict | None:
     base = posixpath.dirname(doc)
     options = [
         posixpath.normpath(posixpath.join(base, cand.text)),
@@ -318,8 +327,36 @@ def _link(
     ]
     hit = next((p for p in options if p in targets.docs), None)
     if hit is None:
+        hit = next(
+            (
+                page
+                for option in options
+                for page in _source_pages(option)
+                if page in targets.docs
+            ),
+            None,
+        )
+    if hit is None:
         return None
     return _edge(targets, at, cand, [hit], cand.anchor)
+
+
+def _source_pages(page: str) -> list[str]:
+    """The docs a site generator renders as ``page``.
+
+    ``a.html`` comes from ``a.md``, ``dir/index.html`` from
+    ``dir/README.md`` (mdBook), and a pretty URL ``a`` from ``a.md`` or
+    ``a/index.md``.
+    """
+    if _HTML_PAGE_RE.search(page):
+        stem = _HTML_PAGE_RE.sub("", page)
+        out = [stem + ext for ext in (".md", ".mdx", ".rst")]
+        if stem == "index" or stem.endswith("/index"):
+            out.append(stem[: -len("index")] + "README.md")
+        return out
+    if "." in page.rsplit("/", 1)[-1]:
+        return []
+    return [page + form for form in _PAGE_FORMS]
 
 
 def _own_anchor(
@@ -334,7 +371,7 @@ def _own_anchor(
 
 def _route(
     targets: DocTargets, at: int, doc: str, cand: Candidate
-) -> DocEdge | Broken | None:
+) -> _Verdict | None:
     route = cand.text
     if route.startswith("/"):
         bases = [
@@ -415,7 +452,7 @@ def _route_should_exist(targets: DocTargets, route: str) -> bool:
 
 def _wiki(
     targets: DocTargets, at: int, doc: str, cand: Candidate
-) -> DocEdge | Broken | None:
+) -> _Verdict | None:
     name = cand.text
     if not name:
         # ``[[#Heading]]`` links within the note itself.
@@ -453,7 +490,7 @@ def _edge(
     anchor: str,
     *,
     wiki: bool = False,
-) -> DocEdge | Broken:
+) -> _Verdict:
     text = _with_anchor(cand.text, anchor)
     if len(found) > 1:
         return DocEdge(
@@ -463,7 +500,13 @@ def _edge(
     if anchor and anchor.lower() != _TOP:
         section = _section_for(targets, found[0], anchor, wiki=wiki)
         if section is None:
-            return Broken(text, "no-heading")
+            # The file link stands; only the heading is gone. The edge
+            # drops the dead anchor so no view shows a heading the link
+            # never reached.
+            edge = DocEdge(
+                at, cand.line, cand.text, cand.kind, EXTRACTED, found[0]
+            )
+            return [edge, Broken(text, "no-heading")]
     return DocEdge(
         at, cand.line, text, cand.kind, EXTRACTED, found[0], section
     )

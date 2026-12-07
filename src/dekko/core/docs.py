@@ -153,6 +153,10 @@ _WORD_RE = re.compile(r"\S+")
 _MD_LINK_RE = re.compile(
     r"!?\[([^\]]*)\]\(\s*<?([^()\[\]\s>]+)>?(?:\s+[^)]*)?\)"
 )
+# The tail of a link whose text wrapped onto this line from the last.
+_MD_LINK_TAIL_RE = re.compile(
+    r"^[^\[\]()`]*\]\(\s*<?([^()\[\]\s>]+)>?(?:\s+[^)]*)?\)"
+)
 _MD_REFDEF_RE = re.compile(r"^\s{0,3}\[([^\]]+)\]:\s*<?(\S+?)>?(?:\s.*)?$")
 _RST_LINK_RE = re.compile(r"`([^`<]*?)\s*<([^>`]+)>`__?")
 _RST_LITERAL_RE = re.compile(r"``(.+?)``")
@@ -355,10 +359,16 @@ def _md_line_candidates(line: str, num: int) -> list[Candidate]:
         if outside(m) and not doc_edges.names_a_file(_wiki_name(m.group(1)))
     ]
     links = [m for m in _MD_LINK_RE.finditer(line) if outside(m)]
+    tail = _MD_LINK_TAIL_RE.match(line)
+    if tail and not any(m.start() < tail.end() for m in links):
+        links.insert(0, tail)
     hrefs = [m for m in _HREF_RE.finditer(line) if outside(m)]
     cands += [_wiki_candidate(m.group(1), num) for m in wikis]
     for m in links:
-        cands += _link_candidate(m.group(2), m.group(1), num)
+        if m.re is _MD_LINK_TAIL_RE:
+            cands += _link_candidate(m.group(1), "", num)
+        else:
+            cands += _link_candidate(m.group(2), m.group(1), num)
     cands += [
         Candidate(num, _route(m.group(1)), "route", "path", anchor=m[2] or "")
         for m in hrefs
@@ -879,15 +889,18 @@ def _resolve_doc_link(
     index: DocIndex,
 ) -> bool:
     """Record a link to another doc; ``False`` leaves it to code rules."""
-    verdict = doc_edges.resolve(docs, at, doc, cand)
-    if isinstance(verdict, doc_edges.DocEdge):
-        index.edges.append(verdict)
-    elif isinstance(verdict, doc_edges.Broken):
-        index.dangling.append(
-            DocDangling(at, cand.line, verdict.text, cand.kind, verdict.why)
-        )
-    elif cand.kind not in _DOC_ONLY_KINDS and cand.text:
-        return False
+    verdicts = doc_edges.resolve(docs, at, doc, cand)
+    if verdicts is None:
+        return cand.kind in _DOC_ONLY_KINDS or not cand.text
+    for verdict in verdicts:
+        if isinstance(verdict, doc_edges.DocEdge):
+            index.edges.append(verdict)
+        else:
+            index.dangling.append(
+                DocDangling(
+                    at, cand.line, verdict.text, cand.kind, verdict.why
+                )
+            )
     return True
 
 
@@ -1111,6 +1124,10 @@ def _is_missing(
     if "." not in raw.rsplit("/", 1)[-1]:
         # A link with no extension is a docs-site route (``../perf/gpu``
         # for ``gpu.md``, or a generated API page), not a file path.
+        return False
+    if cand.kind == "link" and raw.lower().endswith((".html", ".htm")):
+        # A rendered page no source doc builds: a checkout of sources
+        # can't hold it, so its absence says nothing.
         return False
     if cand.kind != "link":
         # ``./x`` names a base the doc doesn't give, and dot-dirs

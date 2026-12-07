@@ -243,10 +243,13 @@ def test_wikilinks_resolve_by_path_stem_and_heading() -> None:
         ("Home.md", "a/index.md|b/index.md", "", "AMBIGUOUS"),
         ("Projects/Alpha.md", "Home.md", "", "EXTRACTED"),
         ("Beta.md", "Projects/Alpha.md", "Goals", "EXTRACTED"),
+        # A link whose heading is gone still reaches its note.
+        ("Beta.md", "Projects/Alpha.md", "", "EXTRACTED"),
         ("Orphan.md", "Home.md", "", "EXTRACTED"),
         ("Wikiforms.md", "Beta.md", "", "EXTRACTED"),
         ("Wikiforms.md", "Projects/Alpha.md", "Goals", "EXTRACTED"),
         ("Wikiforms.md", "diagram.md", "Diagram", "EXTRACTED"),
+        ("Wikiforms.md", "diagram.md", "", "EXTRACTED"),
     }
 
 
@@ -283,7 +286,10 @@ def test_a_block_id_anchors_to_the_section_holding_it(tmp_path: Path) -> None:
         },
     )
 
-    assert _edges(index) == {("n.md", "a.md", "Cited", "EXTRACTED")}
+    assert _edges(index) == {
+        ("n.md", "a.md", "Cited", "EXTRACTED"),
+        ("n.md", "a.md", "", "EXTRACTED"),
+    }
     assert _dangling(index) == {("n.md", "a#^gone", "no-heading")}
 
 
@@ -320,6 +326,7 @@ def test_doc_links_and_routes_resolve_with_their_headings() -> None:
             "Example",
             "EXTRACTED",
         ),
+        ("docs/guide/setup.md", "docs/features/rules.mdx", "", "EXTRACTED"),
     }
 
 
@@ -427,7 +434,9 @@ def test_a_missing_heading_reads_as_such() -> None:
     assert why_text("no-heading", None) == "no such heading"
 
 
-def test_a_test_doc_never_reports_a_broken_doc_link(tmp_path: Path) -> None:
+def test_a_test_doc_keeps_its_links_but_reports_none_broken(
+    tmp_path: Path,
+) -> None:
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests" / "a.md").write_text(
         "# A\n[b](b.md#nope) [c](#gone)\n"
@@ -437,7 +446,85 @@ def test_a_test_doc_never_reports_a_broken_doc_link(tmp_path: Path) -> None:
     index = build_doc_index(tmp_path, ["tests/a.md", "tests/b.md"], [])
 
     assert not index.dangling
-    assert [e.target for e in index.edges] == []
+    assert [e.target for e in index.edges] == ["tests/b.md"]
+
+
+def _site(tmp_path: Path, files: dict[str, str]) -> DocIndex:
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text)
+    return build_doc_index(tmp_path, sorted(files), [])
+
+
+def test_a_rendered_page_link_reaches_its_source_doc(tmp_path: Path) -> None:
+    index = _site(
+        tmp_path,
+        {
+            "n.md": "# N\n[a](b.html#x) [i](sub/index.html)\n",
+            "b.md": "# B\n## X\n",
+            "sub/README.md": "# Sub\n",
+        },
+    )
+
+    assert _edges(index) == {
+        ("n.md", "b.md", "X", "EXTRACTED"),
+        ("n.md", "sub/README.md", "", "EXTRACTED"),
+    }
+    assert not index.dangling
+
+
+def test_an_extensionless_link_reaches_its_page(tmp_path: Path) -> None:
+    index = _site(
+        tmp_path,
+        {
+            "n.md": "# N\n[p](./b) [f](./dir)\n",
+            "b.md": "# B\n",
+            "dir/README.md": "# Dir\n",
+        },
+    )
+
+    assert _edges(index) == {
+        ("n.md", "b.md", "", "EXTRACTED"),
+        ("n.md", "dir/README.md", "", "EXTRACTED"),
+    }
+
+
+def test_a_rendered_page_with_no_source_is_not_missing(
+    tmp_path: Path,
+) -> None:
+    index = _site(
+        tmp_path,
+        {
+            "n.md": "# N\n[n](nope.html) [s](sub/nope.htm)\n",
+            "sub/a.md": "# A\n",
+        },
+    )
+
+    assert not index.edges
+    assert not index.dangling
+
+
+def test_a_link_to_a_gone_heading_keeps_its_file_edge(tmp_path: Path) -> None:
+    index = _site(tmp_path, {"n.md": "# N\n[a](b.md#gone)\n", "b.md": "# B\n"})
+
+    (edge,) = index.edges
+    assert (edge.target, edge.target_section, edge.text, edge.tier) == (
+        "b.md",
+        None,
+        "b.md",
+        "EXTRACTED",
+    )
+    assert _dangling(index) == {("n.md", "b.md#gone", "no-heading")}
+
+
+def test_a_wrapped_link_is_an_edge_from_its_second_line(
+    tmp_path: Path,
+) -> None:
+    index = _site(
+        tmp_path, {"n.md": "# N\nsee [A\nB](c.md)\n", "c.md": "# C\n"}
+    )
+
+    assert [(e.line, e.target) for e in index.edges] == [(3, "c.md")]
 
 
 def test_a_route_to_a_repo_folder_is_not_missing(tmp_path: Path) -> None:
