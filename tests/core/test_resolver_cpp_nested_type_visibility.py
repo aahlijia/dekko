@@ -83,6 +83,26 @@ def test_nested_type_is_not_read_from_an_unrelated_scope(
     assert _callees(g, "rewrite.cc::tf.Local") == set()
 
 
+def test_nested_namespace_file_does_not_see_other_classes_nested_types(
+    tmp_path: Path,
+) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            **_NESTED_NODEDEF,
+            "regularize.cc": (
+                '#include "model.h"\n'
+                '#include "node.h"\n'
+                "namespace tf::reg {\n"
+                "void Strip(NodeDef* d) { d->add_input(1); }\n"
+                "}\n"
+            ),
+        },
+    )
+    callers = {e.caller for e in g.edges}
+    assert not any(c.startswith("regularize.cc::") for c in callers)
+
+
 def test_nested_type_is_read_in_its_class_and_a_derived_class(
     tmp_path: Path,
 ) -> None:
@@ -186,7 +206,7 @@ def test_file_with_an_out_of_line_class_keeps_nested_types(
         },
     )
     callers = {e.caller for e in g.edges if e.callee.endswith("Builder.Add")}
-    assert callers == {"op.cc::d.Op::Dataset.Make"}
+    assert callers == {"op.cc::d.Op.Dataset.Make"}
 
 
 def test_member_class_with_no_symbol_is_not_another_classes_type(

@@ -8866,10 +8866,8 @@ def _cpp_nested_visible(sym: Symbol, path: str, ctx: _WalkCtx) -> bool:
     name.
 
     A type nested in a class is visible that way only inside the class
-    (a file defining it or its members), in a class derived from it,
-    or in a file holding a class defined out of line
-    (``class Op::Dataset : public Base``), whose bases the map can't
-    read. Any other type is always visible.
+    (a file defining it or its members) or in a class derived from it.
+    Any other type is always visible.
     """
     if sym.language not in _CPP_FAMILY:
         return True
@@ -8878,8 +8876,6 @@ def _cpp_nested_visible(sym: Symbol, path: str, ctx: _WalkCtx) -> bool:
         return True
     scopes = {s.name for s in ctx.index.get(_CPP_FILE_SCOPES_KEY + path, ())}
     if outer.path == path or outer.qualname in scopes:
-        return True
-    if _CPP_OOL_KEY + path in ctx.index:
         return True
 
     return any(_cpp_scope_derives(scope, outer, ctx) for scope in scopes)
@@ -12043,11 +12039,6 @@ _CPP_FILE_SCOPES_KEY = "::cpp-file-scopes::"
 # file (``name`` the declared name, ``qualname`` the written path), for
 # ``_walk_cpp_bare_token``.
 _CPP_FILE_USING_KEY = "::cpp-file-using::"
-# Reserved ``index`` namespace: ``_CPP_OOL_KEY + path`` is present when
-# that C/C++ file defines a class out of line (``class Op::Dataset :
-# public Base {..}``), whose bases the map can't read, so every nested
-# type stays visible there (``_cpp_nested_visible``).
-_CPP_OOL_KEY = "::cpp-out-of-line::"
 # Reserved ``index`` namespace: ``_CPP_PHANTOM_KEY + name`` is present
 # when the repo has members of a C/C++ member class called ``name`` that
 # the map has no symbol for (``ClientSession::Impl`` defined out of
@@ -12231,13 +12222,7 @@ def _index_cpp_file_scopes(
     fm: FileMap, index: dict[str, list[Symbol]]
 ) -> None:
     """File the scopes ``fm``'s C/C++ definitions sit in, under
-    ``_CPP_FILE_SCOPES_KEY``, and mark a file defining a class out of
-    line under ``_CPP_OOL_KEY``."""
-    if any(
-        sym.language in _CPP_FAMILY and "::" in sym.qualname
-        for sym in fm.symbols
-    ):
-        index[_CPP_OOL_KEY + fm.path] = [_stand_in(fm.path)]
+    ``_CPP_FILE_SCOPES_KEY``."""
     scopes: set[str] = set()
     for sym in fm.symbols:
         if sym.language not in _CPP_FAMILY:

@@ -1114,8 +1114,12 @@ def _qualify(spec: LanguageSpec, def_node: Node) -> tuple[list[str], bool]:
             name_node = node.child_by_field_name(name_field)
 
             if name_node is not None:
-                name_text = _strip_generics(_text(name_node))
-                containers.append(name_text)
+                if name_node.type == "qualified_identifier":
+                    # ``class Op::Dataset {..}``: one segment per scope,
+                    # innermost first like the rest of the climb.
+                    containers.extend(reversed(_cpp_decl_path(name_node)))
+                else:
+                    containers.append(_strip_generics(_text(name_node)))
 
                 if node.type in spec.method_containers:
                     is_method = True
@@ -5694,6 +5698,11 @@ def _type_definition(
         if returns is None:
             return None
         params = _cpp_alias_template_params(def_node)
+    written = _text(class_name)
+    if class_name.type == "qualified_identifier":
+        written = _cpp_qualified_class_name(class_name)
+        if written is None:
+            return None
     kind_node = _one(caps, "classkind")
     kind_type = kind_node.type if kind_node is not None else def_node.type
     kind = (
@@ -5705,7 +5714,7 @@ def _type_definition(
         spec,
         rel,
         def_node,
-        _text(class_name),
+        written,
         kind,
         params=params,
         returns=returns,
@@ -5713,6 +5722,23 @@ def _type_definition(
     )
 
     return def_node, sym
+
+
+def _cpp_qualified_class_name(class_name: Node) -> str | None:
+    """A C++ class head written ``Op::Dataset`` as ``Op::Dataset``
+    with template arguments off (``Outer<T>::Inner`` is
+    ``Outer::Inner``), for ``_make_symbol`` to split into containers.
+
+    ``None`` when the last segment is not a plain name: a qualified
+    explicit specialization (``class ::lib::traits<int> {..}``)
+    specializes another library's template and is not a new type.
+    """
+    inner = class_name
+    while inner is not None and inner.type == "qualified_identifier":
+        inner = inner.child_by_field_name("name")
+    if inner is None or inner.type != "type_identifier":
+        return None
+    return "::".join(_cpp_decl_path(class_name))
 
 
 def _cpp_alias_template_params(def_node: Node) -> list[Param]:

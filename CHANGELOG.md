@@ -51,6 +51,19 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   no longer opens a code block that hides the headings after it. A
   Setext heading (text underlined with `===` or `---`) that wraps over
   several lines keeps all of its text.
+- **C++ classes defined out of line with a qualified name.** A class
+  declared inside another and defined later as `class Op::Dataset :
+  public Base {..}` is now a class symbol named `Op.Dataset` under its
+  namespaces, with its members, fields and base classes. Before, the
+  class had no symbol, its members carried a broken `Op::Dataset`
+  owner, and `query subtypes Base` missed it. Template scopes
+  (`Outer<T>::Inner`) and nested classes inside such a head work the
+  same way. Symbol ids of those members change from `Op::Dataset.f` to
+  `Op.Dataset.f`, so notes anchored to the old ids need re-anchoring.
+- **C++ files under `namespace a::b {` no longer read another class's
+  nested type by its bare name.** A call such as `d->add_input()` on a
+  `NodeDef*` there could land on an unrelated class's method through a
+  same-named type nested in some other class.
 
 ## [1.13.0] - 2026-11-19
 

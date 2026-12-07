@@ -637,11 +637,11 @@ CPP = LanguageSpec(
       parameters: (parameter_list) @params))) @def
 
 (struct_specifier
-  name: (type_identifier) @classname
+  name: [(type_identifier) (qualified_identifier)] @classname
   body: (field_declaration_list)) @classdef
 
 (class_specifier
-  name: (type_identifier) @classname
+  name: [(type_identifier) (qualified_identifier)] @classname
   body: (field_declaration_list)) @classdef
 
 (alias_declaration name: (type_identifier) @classname) @classdef
@@ -680,12 +680,12 @@ CPP = LanguageSpec(
     # extraction the same way it's already excluded from definitions.
     heritage_query="""
 (struct_specifier
-  name: (type_identifier) @classname
+  name: [(type_identifier) (qualified_identifier)] @classname
   (base_class_clause)? @heritage
   body: (field_declaration_list)) @classdef
 
 (class_specifier
-  name: (type_identifier) @classname
+  name: [(type_identifier) (qualified_identifier)] @classname
   (base_class_clause)? @heritage
   body: (field_declaration_list)) @classdef
 """,
@@ -1985,6 +1985,11 @@ _KOTLIN_GENERIC_CALL_VERSION = 1
 # an inline ``mod``. Code outside the query.
 _RUST_USE_SCOPE_VERSION = 1
 
+# Bump when ``extractor._qualify`` changes how it reads a C++ container
+# whose name is a qualified path (``class Op::Dataset {..}`` owns its
+# members as ``Op.Dataset``). Code outside the query loop below.
+_CPP_QUALIFIED_SCOPE_VERSION = 1
+
 
 def spec_fingerprint() -> str:
     """Hash every extraction spec, both tiers, into one invalidation key.
@@ -2008,8 +2013,8 @@ def spec_fingerprint() -> str:
     ``_JAVA_CTOR_REF_VERSION``, ``_JAVA_TYPED_ARG_VERSION``,
     ``_JAVA_ANONYMOUS_BODY_VERSION``, ``_JAVA_RECEIVER_TYPE_VERSION``,
     ``_JAVA_RECEIVER_INIT_VERSION``, ``_CPP_LOCAL_TYPE_VERSION``,
-    ``_KOTLIN_GENERIC_CALL_VERSION`` and
-    ``_RUST_USE_SCOPE_VERSION``, which
+    ``_KOTLIN_GENERIC_CALL_VERSION``, ``_RUST_USE_SCOPE_VERSION`` and
+    ``_CPP_QUALIFIED_SCOPE_VERSION``, which
     each cover one piece of dispatch/recovery logic that lives outside any
     ``LanguageSpec`` (see those constants' own comments), plus every
     Tier-2 row (``tier2.TIER2_SPECS``), so editing a row re-extracts
@@ -2050,6 +2055,7 @@ def spec_fingerprint() -> str:
         f"cpp_local_type={_CPP_LOCAL_TYPE_VERSION}",
         f"kotlin_generic_call={_KOTLIN_GENERIC_CALL_VERSION}",
         f"rust_use_scope={_RUST_USE_SCOPE_VERSION}",
+        f"cpp_qualified_scope={_CPP_QUALIFIED_SCOPE_VERSION}",
     ]
     for spec in TIER1_SPECS:
         for f in fields(spec):
