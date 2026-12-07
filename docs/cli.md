@@ -1041,8 +1041,23 @@ the doc half of `map.json`: `MAP.md`, the call graph and communities
 don't depend on docs, so they stay as they were and the summary lists
 only `map.json`. Link resolution still runs over every doc, since a
 link's target can change without its doc changing. A run with
-`--output` or `--json-output` writes everything, as before. `--full`
-re-parses every doc too.
+`--output` or `--json-output` writes everything, even when the tree's
+own map is current. `--full` re-parses every doc too.
+
+`--output DIR` (or `--json-output`) aimed outside `<root>/.dekko/`
+writes only there: `MAP.md`, `map.json` and `parsed-docs.json` go to
+`DIR`, and the tree's `.dekko/` (its `cache.json`,
+`resolved-calls.json.gz` and inner `.gitignore`) is neither created
+nor touched. The run still reads the tree's caches, so it stays
+incremental. `--exclude` still saves its globs to the tree's
+`.dekko/.dekkoignore`.
+
+A folder that git lists nothing for (one its parent repository
+ignores, or one whose own `.git` git can't read) is walked instead, so
+`dekko map` on it maps its files, honoring the folder's own
+`.gitignore`. With `--shard`, a folder whose page name would run past
+120 characters gets the first 120 plus a short hash, so deep trees
+never hit the file system's name limit.
 
 `dekko map` defaults to `--jobs 0` (all cores), the same worker choice
 the auto-regen path every read subcommand uses on a stale map has

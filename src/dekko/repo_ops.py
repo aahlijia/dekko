@@ -500,15 +500,15 @@ def _map_run_is_noop(
         True when the run's summary was printed and nothing else
         needs to happen.
     """
+    # The fast paths compare against and rewrite the canonical map; a
+    # run aimed elsewhere renders in full, or it would write nothing.
+    if args.output or args.json_output:
+        return False
     doc = _unchanged_code_map(root, args, cache, files)
     if doc is None:
         return False
     doc_paths = discover_doc_paths(root, args)
     if _docs_changed(root, doc_paths, doc["provenance"]):
-        # The doc refresh rewrites the canonical map in place; a run
-        # aimed elsewhere renders in full.
-        if args.output or args.json_output:
-            return False
         _refresh_docs(root, args, files, skipped, doc_paths, doc)
         return True
     if not args.quiet:
@@ -863,8 +863,12 @@ def write_map(
     label = root.name + (f"/{args.subpath}" if args.subpath else "")
 
     md_path, json_path = resolve_outputs(root, args.output, args.json_output)
+    # A map written elsewhere leaves the tree's .dekko/ alone.
+    dekko_dir = (root / cache_mod.CACHE_DIR).resolve()
+    in_tree = json_path.resolve().parent == dekko_dir
 
-    cache_mod.ensure_dir(root)
+    if in_tree or md_path.resolve().parent == dekko_dir:
+        cache_mod.ensure_dir(root)
     outputs: list[Path] = []
     md_path.parent.mkdir(parents=True, exist_ok=True)
     shard = _resolve_shard(
@@ -894,7 +898,7 @@ def write_map(
             )
         )
 
-    if cache is not None:
+    if cache is not None and in_tree:
         cache_mod.save(root, cache)
         # Written on every successful run, gate hit or miss: a miss that
         # left no cache behind would make the next run miss too, forever.

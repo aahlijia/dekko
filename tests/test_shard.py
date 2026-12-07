@@ -161,3 +161,21 @@ def test_output_file_forces_single(tmp_path: Path) -> None:
     )
     assert out.exists()
     assert not (out.parent / "map").exists()
+
+
+def test_a_long_directory_gets_a_short_page_name(tmp_path: Path) -> None:
+    deep = tmp_path
+    for i in range(10):
+        deep = deep / f"segment-number-{i}-with-a-long-name"
+    deep.mkdir(parents=True)
+    (deep / "a.py").write_text("def f():\n    pass\n")
+    (tmp_path / "b.py").write_text("def g():\n    pass\n")
+    assert (
+        cli.main(["map", str(tmp_path), "--shard", "always", "--quiet"]) == 0
+    )
+    pages = sorted(p.name for p in (tmp_path / ".dekko" / "map").iterdir())
+    assert len(pages) == 2
+    assert max(len(p) for p in pages) < 140
+    index = (tmp_path / ".dekko" / "MAP.md").read_text()
+    long_page = next(p for p in pages if p != "root.md")
+    assert f"map/{long_page}#" in index

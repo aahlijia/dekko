@@ -212,7 +212,10 @@ def list_files(root: Path) -> list[str]:
     ``discover`` and ``discover_docs``, so the repo is listed once.
     """
     found = _git_files(root)
-    return found if found is not None else _walk_files(root)
+    # Git lists nothing for a folder its parent repository ignores (or
+    # one whose own ``.git`` git can't read); the folder was asked for
+    # by name, so walk it instead.
+    return found or _walk_files(root)
 
 
 def _join(rel_dir: str, name: str) -> str:

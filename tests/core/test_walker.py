@@ -582,3 +582,13 @@ def test_discover_docs_skips_maps_written_elsewhere(tmp_path: Path) -> None:
     _touch(tmp_path / "notes/MAP.md", "# Treasure map\n")
 
     assert discover_docs(tmp_path) == ["docs/guide.md", "notes/MAP.md"]
+
+
+def test_a_folder_its_parent_repo_ignores_is_walked(tmp_path: Path) -> None:
+    _git(tmp_path, "init", "-q")
+    (tmp_path / ".gitignore").write_text("sub/\n")
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (sub / "a.py").write_text("def f():\n    pass\n")
+    files, _ = discover(sub)
+    assert files == ["a.py"]

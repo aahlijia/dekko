@@ -30,6 +30,18 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   `git add -f .dekko/.staleignore` once.
 
 ### Fixed
+- **`map --output DIR` writes only to `DIR`.** It used to create the
+  tree's `.dekko/` and overwrite its extraction and resolve caches
+  (`cache.json`, `resolved-calls.json.gz`) as well; now the tree is
+  left alone. It also wrote nothing at all when the tree's own map was
+  current (`unchanged ... nothing written`); it now always writes the
+  map to `DIR`.
+- **A folder git ignores can be mapped.** `dekko map` on a folder its
+  parent repository ignores (or whose `.git` git can't read) found no
+  files; it now walks the folder.
+- **Deep folders shard.** `map --shard always` on a deeply nested tree
+  failed with `File name too long`; a page name over 120 characters is
+  now cut and given a short hash. Shorter names don't change.
 - **Reads from a subdirectory use the repo's map.** Running a read
   command from a subdirectory of a mapped repo, or with `--root` (or an
   MCP tool's `root`) pointing into one, used to build a second map in

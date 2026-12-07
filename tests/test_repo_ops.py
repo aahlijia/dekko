@@ -652,3 +652,43 @@ def test_outdated_process_still_serves_the_old_map_when_regen_fails(
     assert code == 0
     assert index is not None
     assert "serving the existing map" in capsys.readouterr().err
+
+
+def test_map_output_dir_leaves_the_tree_untouched(tmp_path: Path) -> None:
+    from dekko.integrations import cli
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "a.py").write_text(
+        "def f():\n    return g()\n\n\ndef g():\n    pass\n"
+    )
+    out = tmp_path / "out"
+    assert cli.main(["map", str(root), "--output", f"{out}/", "--quiet"]) == 0
+    # The doc parse cache follows map.json; nothing lands in the tree.
+    assert sorted(p.name for p in out.iterdir()) == [
+        "MAP.md",
+        "map.json",
+        "parsed-docs.json",
+    ]
+    assert not (root / ".dekko").exists()
+
+
+def test_map_output_dir_is_written_when_the_tree_map_is_fresh(
+    tmp_path: Path,
+) -> None:
+    from dekko.integrations import cli
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "a.py").write_text("def f():\n    pass\n")
+    assert cli.main(["map", str(root), "--quiet"]) == 0
+    before = {
+        p.name: p.stat().st_mtime_ns for p in (root / ".dekko").iterdir()
+    }
+
+    out = tmp_path / "out"
+    assert cli.main(["map", str(root), "--output", f"{out}/", "--quiet"]) == 0
+
+    assert (out / "map.json").is_file()
+    after = {p.name: p.stat().st_mtime_ns for p in (root / ".dekko").iterdir()}
+    assert after == before
