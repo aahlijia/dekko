@@ -197,12 +197,24 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   now finds `Generate` in the `slug/` package folder, whichever of its
   files defines it, and links it as `EXTRACTED`. Inside a code block, or
   when two folders are named `slug`, it stays `INFERRED`.
+- **A slow stale-map regen says how long it took.** A read command that
+  had to regenerate a stale map for more than about 2 s now prints
+  `note: the stale map took N s to regenerate` to stderr, so a pause
+  before the answer has a reason. Before, only repos with 5,000+ mapped
+  files got a note.
 
 ### Performance
 - **Doc parsing is about 2.5x faster.** Lines and words that can't hold
   a link, an inline code span or a path now skip those patterns, so
   every `dekko map` on a docs-heavy repo spends less time reading
   prose. The map is the same as before.
+- **A doc-only edit no longer re-maps the code.** When only docs
+  changed since the last `dekko map`, the run re-indexes the docs and
+  rewrites just their part of `map.json`; `MAP.md`, the call graph and
+  the caches stay, and the summary lists only `map.json`. On a large
+  Rust repo a doc edit's map went from about 14 s to about 3 s. An
+  unchanged run also starts faster, since it no longer loads the whole
+  map to check it.
 
 ## [1.13.0] - 2026-11-19
 

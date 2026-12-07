@@ -45,7 +45,7 @@ def render_json(
         same table (a path string never collides with a symbol id, which
         always contains ``"::"``).
     """
-    when = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    when = _now()
     ids, id_index = build_id_table(graph)
     doc = {
         "generator": "dekko",
@@ -242,15 +242,48 @@ def render_json(
             for view, groups in communities.items()
         }
     if docs is not None:
-        # Plain strings, not interned: a doc link's target is read only
-        # by the doc queries, and the lists are small next to the
-        # graph. Additive and optional like ``type_uses``.
-        doc["doc_sections"] = [asdict(s) for s in docs.sections]
-        doc["doc_links"] = [asdict(link) for link in docs.links]
-        doc["doc_dangling"] = [asdict(d) for d in docs.dangling]
-        doc["doc_edges"] = [asdict(e) for e in docs.edges]
+        doc.update(_doc_keys(docs))
 
     return _json_dumps(doc) + b"\n"
+
+
+def replace_docs(doc: dict, provenance: dict, docs: DocIndex) -> bytes:
+    """Re-serialize a parsed ``map.json`` with new docs and provenance.
+
+    Every code key stays as it was read, so a doc-only change costs no
+    re-resolution and no re-render of the code graph. ``doc`` is
+    updated in place, which keeps its key order and so its bytes.
+
+    Args:
+        doc: The parsed ``map.json`` document.
+        provenance: The provenance stamp for this run.
+        docs: The fresh doc index.
+
+    Returns:
+        Compact JSON bytes, as ``render_json`` writes them.
+    """
+    doc.update(generated_at=_now(), provenance=provenance)
+    doc.update(_doc_keys(docs))
+    return _json_dumps(doc) + b"\n"
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _doc_keys(docs: DocIndex) -> dict:
+    """The doc sections and their references, as ``map.json`` keys.
+
+    Plain strings, not interned: a doc link's target is read only by
+    the doc queries, and the lists are small next to the graph.
+    Additive and optional like ``type_uses``.
+    """
+    return {
+        "doc_sections": [asdict(s) for s in docs.sections],
+        "doc_links": [asdict(link) for link in docs.links],
+        "doc_dangling": [asdict(d) for d in docs.dangling],
+        "doc_edges": [asdict(e) for e in docs.edges],
+    }
 
 
 def _symbol_row(sym: Symbol) -> dict:

@@ -353,6 +353,39 @@ def test_regen_of_a_small_stale_map_stays_quiet(
     assert "regenerating" not in capsys.readouterr().err
 
 
+def test_a_slow_stale_regen_reports_its_time(
+    make_mapped_repo: RepoFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """A regen below the announce cut can still stall a read for
+    seconds, so a slow one says how long it took once it's done."""
+    monkeypatch.setattr(repo_ops, "_REGEN_TIME_NOTE_SECONDS", 0.0)
+    root = make_mapped_repo({"a.py": "def f() -> int:\n    return 1\n"})
+    (root / "a.py").write_text("def f() -> int:\n    return 2\n")
+    capsys.readouterr()
+
+    index, code = repo_ops.load_or_regen(root, no_regen=False)
+
+    assert index is not None and code == 0
+    err = capsys.readouterr().err
+    assert "note: the stale map took " in err and "s to regenerate" in err
+
+
+def test_a_fresh_map_read_reports_no_regen_time(
+    make_mapped_repo: RepoFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    monkeypatch.setattr(repo_ops, "_REGEN_TIME_NOTE_SECONDS", 0.0)
+    root = make_mapped_repo({"a.py": "def f() -> int:\n    return 1\n"})
+    capsys.readouterr()
+
+    repo_ops.load_or_regen(root, no_regen=False)
+
+    assert "to regenerate" not in capsys.readouterr().err
+
+
 def test_building_a_missing_map_is_announced(
     tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:

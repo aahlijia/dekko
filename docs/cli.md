@@ -98,7 +98,9 @@ small provenance sidecar, and `map.json` is loaded only when it's
 current. On a large repo (5,000+ mapped files) both waits print a
 `note:` to stderr first: a stale map's re-map, and the regen every
 other read command does. A missing map is always announced, since the
-first build is a cold one.
+first build is a cold one. On any repo, a read command whose regen took
+longer than about 2 s says how long once it's done (`note: the stale
+map took 3.4 s to regenerate`).
 
 `diff`/`affected` compare at symbol-body-hash granularity, not a whole-file
 diff: an edit outside every symbol's body span (a trailing comment after the
@@ -1029,6 +1031,13 @@ The other resolution passes (references, heritage, imports, throws,
 catches) still run repo-wide every time. They're a small share of the
 cost, so an incremental run's remaining floor is those plus rendering,
 not call resolution.
+
+A run where only docs changed rewrites just the doc half of
+`map.json`. `MAP.md`, the call graph and communities don't depend on
+docs, so they stay as they were and the summary lists only `map.json`.
+Link resolution still runs over every doc, since a link's target can
+change without its doc changing. A run with `--output` or
+`--json-output` writes everything, as before.
 
 `dekko map` defaults to `--jobs 0` (all cores), the same worker choice
 the auto-regen path every read subcommand uses on a stale map has
