@@ -28,6 +28,7 @@ from multiprocessing.context import BaseContext
 from pathlib import Path
 
 from dekko.storage import cache as cache_mod
+from dekko.storage import doccache
 from dekko.storage import resolvecache
 from dekko import classify
 from dekko import selfcheck
@@ -594,7 +595,8 @@ def _refresh_docs(
     The code, its call graph and communities, MAP.md and both caches
     are what a full run would write again byte for byte, so they stay.
     """
-    docs = docs_mod.build_doc_index(root, doc_paths, files)
+    json_path = root / cache_mod.CACHE_DIR / "map.json"
+    docs = _doc_index(root, args, doc_paths, files, json_path.parent)
     provenance = mapfile.compute_provenance(
         root,
         [fm.path for fm in files],
@@ -610,7 +612,6 @@ def _refresh_docs(
     old = doc["provenance"]
     provenance["ambiguous_sites"] = old.get("ambiguous_sites", 0)
     provenance["ambiguous_rate"] = old.get("ambiguous_rate", 0.0)
-    json_path = root / cache_mod.CACHE_DIR / "map.json"
     mapfile.atomic_write_bytes(json_path, replace_docs(doc, provenance, docs))
     mapfile.write_provenance_sidecar(root, provenance)
     if not args.quiet:
@@ -938,7 +939,11 @@ def _write_json_output(
         ``json_path``, for the caller's ``outputs`` list.
     """
     doc_paths = discover_doc_paths(root, args)
-    docs = docs_mod.build_doc_index(root, doc_paths, files)
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    # Only a folder that holds a map.json is a map folder; a map.json
+    # renamed to some other file name gets no cache beside it.
+    cache_dir = json_path.parent if json_path.name == "map.json" else None
+    docs = _doc_index(root, args, doc_paths, files, cache_dir)
     provenance = mapfile.compute_provenance(
         root,
         [fm.path for fm in files],
@@ -951,7 +956,6 @@ def _write_json_output(
         doc_paths=doc_paths,
     )
     groups = communities.cluster(mapfile.index_from_maps(files, graph, label))
-    json_path.parent.mkdir(parents=True, exist_ok=True)
     mapfile.atomic_write_bytes(
         json_path,
         render_json(
@@ -961,6 +965,35 @@ def _write_json_output(
     if json_path == root / cache_mod.CACHE_DIR / "map.json":
         mapfile.write_provenance_sidecar(root, provenance)
     return json_path
+
+
+def _doc_index(
+    root: Path,
+    args: argparse.Namespace,
+    doc_paths: list[str],
+    files: list[FileMap],
+    cache_dir: Path | None,
+) -> docs_mod.DocIndex:
+    """Index the docs, re-parsing only those changed since the last run.
+
+    Args:
+        root: Repository root.
+        args: Parsed map arguments; ``--full`` re-parses every doc.
+        doc_paths: The docs this run indexes.
+        files: Every mapped code file.
+        cache_dir: The folder ``map.json`` goes to, where the parses
+            are kept for the next run; ``None`` keeps none.
+
+    Returns:
+        The doc index.
+    """
+    prior: dict[str, docs_mod.ParsedDoc] = {}
+    if cache_dir is not None and not getattr(args, "full", False):
+        prior = doccache.load(cache_dir)
+    parsed = docs_mod.parse_docs(root, doc_paths, prior)
+    if cache_dir is not None:
+        doccache.save(cache_dir, parsed)
+    return docs_mod.build_doc_index(root, doc_paths, files, parsed)
 
 
 def discover_doc_paths(root: Path, args: argparse.Namespace) -> list[str]:

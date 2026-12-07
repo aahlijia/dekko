@@ -215,6 +215,12 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   Rust repo a doc edit's map went from about 14 s to about 3 s. An
   unchanged run also starts faster, since it no longer loads the whole
   map to check it.
+- **Unchanged docs aren't parsed again.** Each doc's parse is kept in
+  `.dekko/parsed-docs.json` (git-ignored like the rest of `.dekko/`, or
+  beside the map with `--output`), keyed on the doc's content, so a
+  `dekko map` re-parses only the docs that changed. On a docs-heavy
+  repo every map run gains from this, code edits included. `--full`
+  still re-parses everything.
 
 ## [1.13.0] - 2026-11-19
 

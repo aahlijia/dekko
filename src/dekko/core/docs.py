@@ -9,6 +9,7 @@ such as "run" or "new" can't turn into links.
 """
 
 import bisect
+import hashlib
 import itertools
 import posixpath
 import re
@@ -944,8 +945,75 @@ class _Tables:
         return {p.rsplit("/", 1)[-1] for p in list_files(self.root)}
 
 
+@dataclass
+class ParsedDoc:
+    """What parsing one doc yields, kept with its bytes' hash for reuse.
+
+    Attributes:
+        digest: Short content hash of the doc's bytes.
+        sections: ``parse_doc``'s sections.
+        groups: Each section's candidates (same order).
+        anchor_ids: The doc's HTML anchors, then its block ids.
+        routes: The routes its front matter gives it.
+    """
+
+    digest: str
+    sections: list[DocSection]
+    groups: list[list[Candidate]]
+    anchor_ids: list[tuple[int, str]]
+    routes: list[str]
+
+
+def parse_docs(
+    root: Path, doc_paths: list[str], prior: dict[str, ParsedDoc]
+) -> dict[str, ParsedDoc]:
+    """Parse every readable doc, reusing ``prior`` for unchanged bytes.
+
+    Args:
+        root: Repository root.
+        doc_paths: Repo-relative docs, as ``walker.discover_docs`` found
+            them.
+        prior: A previous run's results by path; an entry is reused only
+            when its digest matches the doc's bytes now.
+
+    Returns:
+        Path to parsed doc, in ``doc_paths`` order; a doc that can't be
+        read is left out.
+    """
+    parsed: dict[str, ParsedDoc] = {}
+    for path in doc_paths:
+        try:
+            raw = (root / path).read_bytes()
+        except OSError:
+            continue
+        digest = hashlib.sha256(raw).hexdigest()[:16]
+        old = prior.get(path)
+        if old is not None and old.digest == digest:
+            parsed[path] = old
+            continue
+        parsed[path] = _parse_doc_bytes(path, raw, digest)
+    return parsed
+
+
+def _parse_doc_bytes(path: str, raw: bytes, digest: str) -> ParsedDoc:
+    """Parse one doc's bytes, decoded as ``Path.read_text`` would."""
+    text = raw.decode("utf-8", errors="replace")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    sections, groups = parse_doc(path, text)
+    return ParsedDoc(
+        digest,
+        sections,
+        groups,
+        [*doc_edges.html_anchors(text), *doc_edges.block_anchors(text)],
+        doc_edges.front_matter_routes(path, text),
+    )
+
+
 def build_doc_index(
-    root: Path, doc_paths: list[str], files: list[FileMap]
+    root: Path,
+    doc_paths: list[str],
+    files: list[FileMap],
+    parsed: dict[str, ParsedDoc] | None = None,
 ) -> DocIndex:
     """Parse every doc and resolve its references against ``files``.
 
@@ -954,31 +1022,27 @@ def build_doc_index(
         doc_paths: Repo-relative docs, as ``walker.discover_docs`` found
             them.
         files: Every mapped code file.
+        parsed: ``parse_docs``' result for ``doc_paths``, when the
+            caller already has it.
 
     Returns:
         The doc index; a doc that can't be read is skipped.
     """
+    if parsed is None:
+        parsed = parse_docs(root, doc_paths, {})
     sections: list[DocSection] = []
     candidates: list[list[Candidate]] = []
-    read: list[str] = []
-    anchor_ids: dict[str, list[tuple[int, str]]] = {}
-    routes: dict[str, list[str]] = {}
-    for path in doc_paths:
-        try:
-            text = (root / path).read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        found, groups = parse_doc(path, text)
-        sections += found
-        candidates += groups
-        read.append(path)
-        anchor_ids[path] = [
-            *doc_edges.html_anchors(text),
-            *doc_edges.block_anchors(text),
-        ]
-        routes[path] = doc_edges.front_matter_routes(path, text)
+    for doc in parsed.values():
+        sections += doc.sections
+        candidates += doc.groups
     return resolve_docs(
-        root, sections, candidates, files, read, anchor_ids, routes
+        root,
+        sections,
+        candidates,
+        files,
+        list(parsed),
+        {path: doc.anchor_ids for path, doc in parsed.items()},
+        {path: doc.routes for path, doc in parsed.items()},
     )
 
 

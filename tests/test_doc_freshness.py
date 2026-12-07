@@ -154,6 +154,21 @@ def test_a_doc_edit_aimed_elsewhere_renders_in_full(
     assert (out / "MAP.md").exists() and (out / "map.json").exists()
 
 
+def test_doc_parses_are_kept_beside_the_map_they_feed(
+    make_mapped_repo: RepoFactory, tmp_path: Path
+) -> None:
+    root = make_mapped_repo(SOURCES)
+    out = tmp_path / "elsewhere"
+    out.mkdir()
+    (root / ".dekko" / "parsed-docs.json").unlink()
+    _bump(root / "README.md", "# App\n\nNow `run_app` again.\n")
+
+    assert cli.main(["map", str(root), "--quiet", "--output", str(out)]) == 0
+
+    assert (out / "parsed-docs.json").exists()
+    assert not (root / ".dekko" / "parsed-docs.json").exists()
+
+
 def test_freshness_lists_the_repo_files_once(
     make_mapped_repo: RepoFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:

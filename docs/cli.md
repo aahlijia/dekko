@@ -1032,12 +1032,16 @@ catches) still run repo-wide every time. They're a small share of the
 cost, so an incremental run's remaining floor is those plus rendering,
 not call resolution.
 
-A run where only docs changed rewrites just the doc half of
-`map.json`. `MAP.md`, the call graph and communities don't depend on
-docs, so they stay as they were and the summary lists only `map.json`.
-Link resolution still runs over every doc, since a link's target can
-change without its doc changing. A run with `--output` or
-`--json-output` writes everything, as before.
+Docs are incremental the same way. A doc whose bytes haven't changed
+reuses its parse from `parsed-docs.json`, kept beside `map.json`
+(`.dekko/parsed-docs.json`, git-ignored with the rest of `.dekko/`, or
+in the `--output` folder). A run where only docs changed rewrites just
+the doc half of `map.json`: `MAP.md`, the call graph and communities
+don't depend on docs, so they stay as they were and the summary lists
+only `map.json`. Link resolution still runs over every doc, since a
+link's target can change without its doc changing. A run with
+`--output` or `--json-output` writes everything, as before. `--full`
+re-parses every doc too.
 
 `dekko map` defaults to `--jobs 0` (all cores), the same worker choice
 the auto-regen path every read subcommand uses on a stale map has

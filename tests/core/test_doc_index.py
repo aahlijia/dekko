@@ -10,6 +10,7 @@ from dekko.core.docs import (
     DocSection,
     build_doc_index,
     parse_doc,
+    parse_docs,
     resolve_docs,
 )
 from dekko.core.model import Field, FileMap, RawHeritage, Symbol
@@ -1335,3 +1336,27 @@ def test_urls_and_addresses_are_still_dropped_before_the_path_scan() -> None:
     text = "Mail ops@example.com or see https://x.io/a.py and lib/b.py\n"
 
     assert {c.text for c in _cands("a.md", text)} == {"lib/b.py"}
+
+
+# --- per-doc parse reuse ----------------------------------------------
+
+
+def test_parse_docs_reuses_an_unchanged_doc_and_reparses_an_edit(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "a.md").write_text("# A\n`main.py`\n")
+    (tmp_path / "b.md").write_bytes(b'# B\r\n<a id="top"></a>\r\nx ^blk\r\n')
+    first = parse_docs(tmp_path, ["a.md", "b.md", "gone.md"], {})
+    (tmp_path / "a.md").write_text("# A\n`other.py`\n")
+
+    second = parse_docs(tmp_path, ["a.md", "b.md"], first)
+
+    assert list(first) == ["a.md", "b.md"]
+    assert second["b.md"] is first["b.md"]
+    assert second["a.md"].groups[0][0].text == "other.py"
+    text = (tmp_path / "b.md").read_text()
+    assert first["b.md"].anchor_ids == [
+        *doc_edges.html_anchors(text),
+        *doc_edges.block_anchors(text),
+    ]
+    assert first["b.md"].anchor_ids[0] == (2, "top")
