@@ -1667,6 +1667,20 @@ def test_a_run_together_query_matches_only_whole_words(
     assert _names(make_mapped_repo(TEXT_REPO), "extwidth") == []
 
 
+def test_a_one_letter_query_finds_the_symbol_of_that_name(
+    make_mapped_repo: RepoFactory,
+) -> None:
+    assert _names(make_mapped_repo(TEXT_REPO), "a") == ["a"]
+
+
+def test_a_stopword_query_finds_the_symbol_of_that_name(
+    make_mapped_repo: RepoFactory,
+) -> None:
+    src = "def find():\n    pass\n\n\ndef finder():\n    pass\n"
+    root = make_mapped_repo({"src/finder.py": src})
+    assert _names(root, "find") == ["find"]
+
+
 def test_name_joins_are_adjacent_word_runs() -> None:
     assert relevance.name_joins("getCwd") == ["getcwd"]
     assert relevance.name_joins("WebSocketTransport") == [

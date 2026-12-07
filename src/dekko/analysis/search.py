@@ -339,7 +339,9 @@ def rank(
     """
     candidates = _build_candidates(index, kinds)
     task = TaskContext(terms=_query_terms(query_text))
-    if not candidates or not task.terms:
+    if not task.terms:
+        return _named_hits(index, candidates, query_text.strip())
+    if not candidates:
         return []
     scorer = _CoverageAdjustedScorer(scorer or BM25Scorer())
     raw_relevance = scorer.score(task, candidates)
@@ -372,6 +374,23 @@ def rank(
         )
     )
     return hits
+
+
+def _named_hits(
+    index: MapIndex, candidates: list[Candidate], want: str
+) -> list[SearchHit]:
+    """Symbols named exactly ``want``, for a query with no searchable term.
+
+    A one-letter name (``c``) or a name that is a stopword (``find``)
+    leaves the scorer nothing to rank on, but the user typed a name.
+    """
+    named = [
+        index.symbols_by_id[c.id]
+        for c in candidates
+        if _exact_tier(index.symbols_by_id[c.id], want)
+    ]
+    named.sort(key=lambda s: (-_exact_tier(s, want), s.path, s.start_line))
+    return [SearchHit(symbol=s, score=1.0, relevance=1.0) for s in named]
 
 
 def _exact_tier(sym: Symbol, query_text: str) -> int:

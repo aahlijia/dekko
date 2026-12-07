@@ -349,6 +349,12 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   queries can shift slightly, mostly in the bottom places of the top
   10, and the first `--scorer embedding` run re-embeds every symbol
   once.
+- **`search` finds a symbol named by a one-letter or stopword query.**
+  `search c` found nothing although the repo defines `c(r, g, b)`,
+  since one letter is too short to score and stopwords (`find`, `use`)
+  are dropped. A query left with no searchable word now lists the
+  symbols of exactly that name, ignoring case. MCP `search_code` gets
+  the same.
 
 ### Changed
 - **A clean `docs --stale` run says so.** It prints `dekko: no stale
