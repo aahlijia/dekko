@@ -42,6 +42,8 @@ _EXT_RE = re.compile(r"\.[A-Za-z0-9]{1,8}$")
 _HTML_ID_RE = re.compile(
     r"""<[a-zA-Z][^>]*?\b(?:id|name)\s*=\s*["']([^"']+)["']"""
 )
+# An Obsidian block id: ``^id`` ending a line, alone or after text.
+_BLOCK_ID_RE = re.compile(r"(?:^|\s)\^([A-Za-z0-9-]+)\s*$")
 _MD_LINK_TEXT_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
@@ -148,6 +150,15 @@ def front_matter_routes(path: str, text: str) -> list[str]:
     return []
 
 
+def block_anchors(text: str) -> list[tuple[int, str]]:
+    """``(line, "^id")`` for each Obsidian block id in a doc."""
+    return [
+        (num, "^" + m.group(1))
+        for num, line in enumerate(text.splitlines(), 1)
+        if "^" in line and (m := _BLOCK_ID_RE.search(line))
+    ]
+
+
 def html_anchors(text: str) -> list[tuple[int, str]]:
     """``(line, id)`` for each HTML ``id``/``name`` attribute in a doc.
 
@@ -194,7 +205,7 @@ def build_targets(
     root: Path,
     sections: list[DocSection],
     doc_paths: list[str],
-    html_ids: dict[str, list[tuple[int, str]]] | None = None,
+    anchor_ids: dict[str, list[tuple[int, str]]] | None = None,
     routes: dict[str, list[str]] | None = None,
 ) -> DocTargets:
     """Index the docs and their headings once per resolution pass.
@@ -203,8 +214,8 @@ def build_targets(
         root: Repository root.
         sections: Every doc section, in index order.
         doc_paths: Every indexed doc.
-        html_ids: Doc → ``(line, id)`` of its HTML anchors, each
-            reaching the section that holds its line.
+        anchor_ids: Doc → ``(line, id)`` of its HTML anchors and
+            block ids, each reaching the section that holds its line.
         routes: Doc → the routes its front matter gives it.
 
     Returns:
@@ -222,22 +233,22 @@ def build_targets(
         if section.level == 0:
             continue
         _add_heading(targets, at, section)
-    _add_html_ids(targets, sections, html_ids or {})
+    _add_anchor_ids(targets, sections, anchor_ids or {})
     for doc, keys in (routes or {}).items():
         for key in keys:
             targets.slugs.setdefault(key, []).append(doc)
     return targets
 
 
-def _add_html_ids(
+def _add_anchor_ids(
     targets: DocTargets,
     sections: list[DocSection],
-    html_ids: dict[str, list[tuple[int, str]]],
+    anchor_ids: dict[str, list[tuple[int, str]]],
 ) -> None:
     starts: dict[str, list[tuple[int, int]]] = {}
     for at, section in enumerate(sections):
         starts.setdefault(section.path, []).append((section.line, at))
-    for doc, ids in html_ids.items():
+    for doc, ids in anchor_ids.items():
         spans = starts.get(doc, [])
         for line, anchor in ids:
             held = [at for start, at in spans if start <= line]
@@ -406,6 +417,11 @@ def _wiki(
     targets: DocTargets, at: int, doc: str, cand: Candidate
 ) -> DocEdge | Broken | None:
     name = cand.text
+    if not name:
+        # ``[[#Heading]]`` links within the note itself.
+        if _section_for(targets, doc, cand.anchor, wiki=True) is not None:
+            return None
+        return Broken(f"#{cand.anchor}", "no-heading")
     stem = _DOC_SUFFIX_RE.sub("", name)
     found = _wiki_targets(targets, doc, stem)
     if found:
@@ -458,6 +474,9 @@ def _section_for(
 ) -> int | None:
     """The section of ``doc`` an anchor names, if any."""
     wanted = unquote(anchor).strip()
+    if wiki:
+        # ``[[Note#Section#Subsection]]`` names the last heading.
+        wanted = wanted.rsplit("#", 1)[-1].strip()
     anchors = targets.anchors.get(doc, {})
     for key in (wanted, wanted.lower(), slug(wanted)):
         if key in anchors:

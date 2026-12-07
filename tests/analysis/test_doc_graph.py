@@ -67,6 +67,9 @@ def test_edges_count_resolved_links_only(tmp_path: Path) -> None:
         ("Projects/Alpha.md", "Home.md"): 1,
         ("Beta.md", "Projects/Alpha.md"): 1,
         ("Orphan.md", "Home.md"): 1,
+        ("Wikiforms.md", "Beta.md"): 2,
+        ("Wikiforms.md", "Projects/Alpha.md"): 2,
+        ("Wikiforms.md", "diagram.md"): 1,
     }
 
 

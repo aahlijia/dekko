@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from dekko.core import doc_edges
 from dekko.core.docs import (
     NOISE_NAMES,
     Candidate,
@@ -264,6 +265,12 @@ def test_a_bare_extension_is_not_a_path() -> None:
     text = "# S\nFiles ending in `.h` or `.py` count.\n"
 
     assert _shapes("a.md", text) == set()
+
+
+def test_block_ids_are_read_at_a_line_end() -> None:
+    text = "# S\nA quote. ^quote-1\n^solo\nx^2 is math\nnot ^ a block\n"
+
+    assert doc_edges.block_anchors(text) == [(2, "^quote-1"), (3, "^solo")]
 
 
 # --- resolution -----------------------------------------------------------

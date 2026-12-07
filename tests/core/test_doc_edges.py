@@ -90,6 +90,27 @@ def test_wikilink_forms() -> None:
     }
 
 
+def test_an_escaped_pipe_in_a_table_still_splits_the_alias() -> None:
+    text = "# Note\n| [[Topic\\|topic]] | [[Topic#Setup\\|setup]] |\n"
+
+    assert _links("note.md", text) == {
+        ("Topic", "wiki", "", "topic"),
+        ("Topic", "wiki", "Setup", "setup"),
+    }
+
+
+def test_a_bracketed_markdown_link_text_is_not_a_wikilink() -> None:
+    text = "# Note\nsee [[link]](https://example.com) here\n"
+
+    assert not {c for c in _cands("note.md", text) if c.kind == "wiki"}
+
+
+def test_a_wikilink_before_plain_parentheses_stays_a_wikilink() -> None:
+    text = "# Note\nturn on [[Security]](2FA)\n"
+
+    assert ("Security", "wiki", "", "") in _links("note.md", text)
+
+
 def test_wikilinks_inside_code_are_ignored() -> None:
     text = (
         "# Note\n"
@@ -223,6 +244,9 @@ def test_wikilinks_resolve_by_path_stem_and_heading() -> None:
         ("Projects/Alpha.md", "Home.md", "", "EXTRACTED"),
         ("Beta.md", "Projects/Alpha.md", "Goals", "EXTRACTED"),
         ("Orphan.md", "Home.md", "", "EXTRACTED"),
+        ("Wikiforms.md", "Beta.md", "", "EXTRACTED"),
+        ("Wikiforms.md", "Projects/Alpha.md", "Goals", "EXTRACTED"),
+        ("Wikiforms.md", "diagram.md", "Diagram", "EXTRACTED"),
     }
 
 
@@ -230,7 +254,51 @@ def test_broken_wikilinks_and_headings_dangle() -> None:
     assert _dangling(_index("docvault")) == {
         ("Home.md", "Missing Note", "missing"),
         ("Beta.md", "Projects/Alpha#Nope", "no-heading"),
+        ("Wikiforms.md", "#Nowhere", "no-heading"),
+        ("Wikiforms.md", "diagram#^gone", "no-heading"),
     }
+
+
+def _vault(tmp_path: Path, files: dict[str, str]) -> DocIndex:
+    for rel, text in files.items():
+        (tmp_path / rel).write_text(text)
+    return build_doc_index(tmp_path, sorted(files), [])
+
+
+def test_a_heading_only_wikilink_targets_its_own_note(tmp_path: Path) -> None:
+    index = _vault(
+        tmp_path, {"n.md": "# Top\n[[#Usage]] [[#nope]]\n## Usage\n"}
+    )
+
+    assert not index.edges
+    assert _dangling(index) == {("n.md", "#nope", "no-heading")}
+
+
+def test_a_block_id_anchors_to_the_section_holding_it(tmp_path: Path) -> None:
+    index = _vault(
+        tmp_path,
+        {
+            "n.md": "# N\n![[a#^quote]] [[a#^gone]]\n",
+            "a.md": "# A\n## Cited\nA line worth quoting. ^quote\n",
+        },
+    )
+
+    assert _edges(index) == {("n.md", "a.md", "Cited", "EXTRACTED")}
+    assert _dangling(index) == {("n.md", "a#^gone", "no-heading")}
+
+
+def test_a_wikilink_heading_path_lands_on_its_last_heading(
+    tmp_path: Path,
+) -> None:
+    index = _vault(
+        tmp_path,
+        {
+            "n.md": "# N\n[[a#Top#Sub]]\n",
+            "a.md": "# Top\n## Sub\nx\n",
+        },
+    )
+
+    assert _edges(index) == {("n.md", "a.md", "Sub", "EXTRACTED")}
 
 
 def test_doc_links_and_routes_resolve_with_their_headings() -> None:

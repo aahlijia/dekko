@@ -182,19 +182,22 @@ def test_summary_of_a_doc_heavy_repo_has_a_docs_section(
 
     assert code == 0
     lines = out.splitlines()
-    start = lines.index("docs: 7 files in 4 dirs (most docs first):")
+    start = lines.index("docs: 8 files in 4 dirs (most docs first):")
     assert lines[start + 1 : start + 5] == [
-        "     4  ./",
+        "     5  ./",
         "     1  Projects/",
         "     1  a/",
         "     1  b/",
     ]
     assert (
-        "most linked docs: Home.md (2), Projects/Alpha.md (2), Beta.md (1), "
-        "diagram.md (1)"
+        "most linked docs: Projects/Alpha.md (3), Beta.md (2), Home.md (2), "
+        "diagram.md (2)"
     ) in lines
     assert "entry docs: a/index.md, b/index.md" in lines
-    assert "orphan docs (3): Orphan.md, a/index.md, b/index.md" in lines
+    assert (
+        "orphan docs (4): Orphan.md, Wikiforms.md, a/index.md, b/index.md"
+        in lines
+    )
 
 
 def test_summary_of_a_code_repo_leaves_docs_out_unless_asked(

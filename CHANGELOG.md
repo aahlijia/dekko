@@ -9,6 +9,16 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
 
 ## [Unreleased]
 
+### Fixed
+- **More Obsidian wikilink forms resolve.** `[[#Heading]]` now links
+  within the note itself instead of reporting the empty note name as
+  missing; `[[Note\|alias]]` (a pipe escaped inside a table) splits its
+  alias like `[[Note|alias]]`; `[[Note#Section#Subsection]]` lands on
+  the last heading; and `[[Note#^block-id]]` lands on the section
+  holding that block id. `[[text]](https://...)`, a Markdown link whose
+  text has brackets, is no longer read as a wikilink. On a large vault
+  this removes thousands of false `docs --stale` rows.
+
 ## [1.13.0] - 2026-11-19
 
 ### Added

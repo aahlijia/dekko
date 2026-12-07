@@ -161,7 +161,10 @@ _RST_INTERPRETED_RE = re.compile(r"(?<![`\w])`([^`]+)`(?!_)")
 _MD_SPAN_RE = re.compile(r"(`+)(.+?)(?<!`)\1(?!`)")
 _SCHEME_RE = re.compile(r"^[A-Za-z][\w+.-]*:")
 _ANCHOR_LINE_RE = re.compile(r"^L(\d+)(?:-L?(\d+))?$")
-_WIKI_RE = re.compile(r"!?\[\[(?!\s)([^\[\]\n]+?)(?<!\s)\]\]")
+# ``[[text]](https://...)`` is a Markdown link whose text has brackets.
+_WIKI_RE = re.compile(
+    r"!?\[\[(?!\s)([^\[\]\n]+?)(?<!\s)\]\](?!\([A-Za-z][\w+.-]*://)"
+)
 _HREF_RE = re.compile(r"""\bhref=["'](/[^"'#?\s]*)(?:#([^"'\s]*))?["']""")
 # ``:doc:`` alone: ``:external+numpy:doc:`` names another project's page.
 _RST_DOC_ROLE_RE = re.compile(r"(?<![\w:+-]):doc:`([^`]+)`")
@@ -607,12 +610,17 @@ def _route(target: str) -> str:
 
 
 def _wiki_name(inner: str) -> str:
-    return inner.partition("|")[0].partition("#")[0].strip()
+    return _unescape_pipe(inner).partition("|")[0].partition("#")[0].strip()
+
+
+def _unescape_pipe(inner: str) -> str:
+    """``[[A\\|b]]`` escapes the pipe so a table cell holds the link."""
+    return inner.replace("\\|", "|")
 
 
 def _wiki_candidate(inner: str, num: int) -> Candidate:
     """``[[target#heading|alias]]`` as a ``wiki`` candidate."""
-    target, _, alias = inner.partition("|")
+    target, _, alias = _unescape_pipe(inner).partition("|")
     name, _, heading = target.partition("#")
     return Candidate(
         num, name.strip(), "wiki", "path", alias.strip(), "", heading.strip()
@@ -803,7 +811,7 @@ def build_doc_index(
     sections: list[DocSection] = []
     candidates: list[list[Candidate]] = []
     read: list[str] = []
-    html_ids: dict[str, list[tuple[int, str]]] = {}
+    anchor_ids: dict[str, list[tuple[int, str]]] = {}
     routes: dict[str, list[str]] = {}
     for path in doc_paths:
         try:
@@ -814,10 +822,13 @@ def build_doc_index(
         sections += found
         candidates += groups
         read.append(path)
-        html_ids[path] = doc_edges.html_anchors(text)
+        anchor_ids[path] = [
+            *doc_edges.html_anchors(text),
+            *doc_edges.block_anchors(text),
+        ]
         routes[path] = doc_edges.front_matter_routes(path, text)
     return resolve_docs(
-        root, sections, candidates, files, read, html_ids, routes
+        root, sections, candidates, files, read, anchor_ids, routes
     )
 
 
@@ -827,7 +838,7 @@ def resolve_docs(
     candidates: list[list[Candidate]],
     files: list[FileMap],
     doc_paths: list[str],
-    html_ids: dict[str, list[tuple[int, str]]] | None = None,
+    anchor_ids: dict[str, list[tuple[int, str]]] | None = None,
     routes: dict[str, list[str]] | None = None,
 ) -> DocIndex:
     """Resolve every section's candidates against the mapped code.
@@ -838,15 +849,17 @@ def resolve_docs(
         candidates: Each section's candidates (same order).
         files: Every mapped code file.
         doc_paths: Every indexed doc, so doc-to-doc links are known.
-        html_ids: Doc → its HTML anchors (``id``/``name`` attributes),
-            which links between docs may target like headings.
+        anchor_ids: Doc → its HTML anchors (``id``/``name`` attributes)
+            and block ids, which links may target like headings.
         routes: Doc → the routes its front matter gives it.
 
     Returns:
         The sections with their links and dangling references.
     """
     tables = _tables(root, files, doc_paths)
-    docs = doc_edges.build_targets(root, sections, doc_paths, html_ids, routes)
+    docs = doc_edges.build_targets(
+        root, sections, doc_paths, anchor_ids, routes
+    )
     index = DocIndex(sections=list(sections))
     for at, (section, group) in enumerate(zip(sections, candidates)):
         for cand in group:

@@ -1,3 +1,3 @@
 # Diagram
 
-Boxes and arrows.
+Boxes and arrows. ^boxes
