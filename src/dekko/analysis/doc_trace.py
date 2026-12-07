@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 from dekko.analysis import docs as docs_mod
 from dekko.analysis.doc_graph import DocGraph
-from dekko.core.doc_edges import EXTRACTED, DocEdge
+from dekko.core.doc_edges import AMBIGUOUS, DocEdge
 from dekko.core.walker import DOC_EXTENSIONS
 from dekko.render.mapfile import MapIndex
 
@@ -157,7 +157,7 @@ def _first_edge(index: MapIndex, source: str, target: str) -> DocEdge:
         index.doc_edges[i]
         for i in index.doc_edges_out.get(source, [])
         if index.doc_edges[i].target == target
-        and index.doc_edges[i].tier == EXTRACTED
+        and index.doc_edges[i].tier != AMBIGUOUS
     ]
     return min(edges, key=lambda e: e.line)
 

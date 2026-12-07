@@ -608,6 +608,60 @@ def test_query_docs_on_a_missing_heading_lists_the_headings(
     assert "  headings: Alpha, Goals" in err
 
 
+def _two_languages(root: Path) -> Path:
+    """The same three notes in ``en/`` and ``fr/``, linked by bare
+    wikilinks, so every link names a note in both folders."""
+    notes = {"Home": "[[Guide]]", "Guide": "[[Setup]] [[Home]]", "Setup": ""}
+    for lang in ("en", "fr"):
+        (root / lang).mkdir()
+        for name, body in notes.items():
+            (root / lang / f"{name}.md").write_text(f"# {name}\n{body}\n")
+    assert cli.main(["map", str(root), "--quiet"]) == 0
+    return root
+
+
+def test_trace_crosses_a_wikilink_picked_by_folder(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _two_languages(tmp_path)
+
+    code, out, _ = _run(
+        capsys, "trace", "fr/Home.md", "fr/Setup.md", "--root", str(root)
+    )
+
+    assert code == 0
+    assert out.splitlines() == ["fr/Home.md:2 -> fr/Guide.md:2 -> fr/Setup.md"]
+
+
+def test_doc_communities_count_wikilinks_picked_by_folder(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _two_languages(tmp_path)
+
+    _, out, _ = _run(capsys, "communities", "--docs", "--root", str(root))
+
+    assert out.splitlines()[0].startswith(
+        "dekko: 2 doc communities over 6 docs (0 unconnected"
+    )
+
+
+def test_query_docs_lists_a_picked_wikilink_on_its_pick_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _two_languages(tmp_path)
+
+    _, picked, _ = _run(
+        capsys, "query", "docs", "fr/Setup.md", "--root", str(root)
+    )
+    _, other, _ = _run(
+        capsys, "query", "docs", "en/Setup.md", "--root", str(root)
+    )
+
+    assert picked.splitlines()[0] == "fr/Guide.md:1  Guide"
+    assert "fr/Guide.md" not in other
+    assert other.splitlines()[0] == "en/Guide.md:1  Guide"
+
+
 def test_trace_from_a_doc_to_itself_is_one_hop(
     vault: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

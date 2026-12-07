@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from dekko.core.docs import Candidate, DocSection
 
 EXTRACTED = "EXTRACTED"
+INFERRED = "INFERRED"
 AMBIGUOUS = "AMBIGUOUS"
 
 # More homes than this for one wikilink name tells a reader nothing.
@@ -67,7 +68,8 @@ class DocEdge:
         text: The link as written (path, route or wikilink name), with
             its ``#anchor`` when it has one.
         kind: ``link``, ``route`` or ``wiki``.
-        tier: ``EXTRACTED`` or ``AMBIGUOUS``.
+        tier: ``EXTRACTED``, ``INFERRED`` (one of several homes,
+            picked as the one nearest the linking doc) or ``AMBIGUOUS``.
         target: The doc linked to; empty when ``AMBIGUOUS``.
         target_section: Index of the heading the anchor names, or
             ``None`` when the link names no heading.
@@ -476,11 +478,63 @@ def _wiki(
         return Broken(f"#{cand.anchor}", "no-heading")
     stem = _DOC_SUFFIX_RE.sub("", name)
     found = _wiki_targets(targets, doc, stem)
-    if found:
+    if not found:
+        return Broken(_with_anchor(name, cand.anchor), "missing")
+    if len(found) > 1:
+        pick = _nearest(doc, _without_self(doc, found, cand.anchor))
+        if pick is not None:
+            return _edge(
+                targets,
+                at,
+                cand,
+                [pick],
+                cand.anchor,
+                wiki=True,
+                tier=INFERRED,
+            )
         if len(found) > _MAX_CANDIDATES:
             return None
-        return _edge(targets, at, cand, found, cand.anchor, wiki=True)
-    return Broken(_with_anchor(name, cand.anchor), "missing")
+    return _edge(targets, at, cand, found, cand.anchor, wiki=True)
+
+
+def _shared_folders(doc: str, other: str) -> int:
+    """How many leading folders two doc paths have in common."""
+    count = 0
+    for a, b in zip(doc.split("/")[:-1], other.split("/")[:-1]):
+        if a != b:
+            break
+        count += 1
+    return count
+
+
+def _nearest(doc: str, found: list[str]) -> str | None:
+    """The one doc sharing the most leading folders with ``doc``.
+
+    A vault that keeps one copy of a note per language or section means
+    the copy beside the linking note. ``None`` when the top score is
+    shared, so the link stays a tie.
+    """
+    scores = [_shared_folders(doc, p) for p in found]
+    best = max(scores)
+    if scores.count(best) != 1:
+        return None
+    return found[scores.index(best)]
+
+
+def _without_self(doc: str, found: list[str], anchor: str) -> list[str]:
+    """The homes a tied wikilink may mean, minus the linking doc.
+
+    A bare ``[[Name]]`` in a note named ``Name`` means another page of
+    that name when one sits in the same top folder (two pages whose
+    translations collide). An anchor is left alone: a heading the note
+    itself has is evidence for a self link.
+    """
+    if anchor or doc not in found:
+        return found
+    rest = [p for p in found if p != doc]
+    if any(_shared_folders(doc, p) for p in rest):
+        return rest
+    return found
 
 
 def _wiki_targets(targets: DocTargets, doc: str, stem: str) -> list[str]:
@@ -505,6 +559,7 @@ def _edge(
     anchor: str,
     *,
     wiki: bool = False,
+    tier: str = EXTRACTED,
 ) -> _Verdict:
     text = _with_anchor(cand.text, anchor)
     if len(found) > 1:
@@ -518,13 +573,9 @@ def _edge(
             # The file link stands; only the heading is gone. The edge
             # drops the dead anchor so no view shows a heading the link
             # never reached.
-            edge = DocEdge(
-                at, cand.line, cand.text, cand.kind, EXTRACTED, found[0]
-            )
+            edge = DocEdge(at, cand.line, cand.text, cand.kind, tier, found[0])
             return [edge, Broken(text, "no-heading")]
-    return DocEdge(
-        at, cand.line, text, cand.kind, EXTRACTED, found[0], section
-    )
+    return DocEdge(at, cand.line, text, cand.kind, tier, found[0], section)
 
 
 def _section_for(

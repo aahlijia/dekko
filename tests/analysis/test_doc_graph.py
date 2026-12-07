@@ -73,6 +73,28 @@ def test_edges_count_resolved_links_only(tmp_path: Path) -> None:
     }
 
 
+def test_a_wikilink_picked_by_folder_counts_and_a_tie_does_not(
+    tmp_path: Path,
+) -> None:
+    index = _write(
+        tmp_path,
+        {
+            "fr/Plugins/Home.md": "# H\n[[Search]]\n",
+            "fr/Note.md": "# N\n[[Tags]]\n",
+            "en/Plugins/Search.md": "# S\n",
+            "fr/Plugins/Search.md": "# S\n",
+            "fr/Edit/Tags.md": "# T\n",
+            "fr/Plugins/Tags.md": "# T\n",
+        },
+    )
+
+    tiers = {e.tier for e in index.doc_edges}
+    assert tiers == {"INFERRED", "AMBIGUOUS"}
+    assert DocGraph.from_index(index).edges == {
+        ("fr/Plugins/Home.md", "fr/Plugins/Search.md"): 1
+    }
+
+
 def test_orphans_have_no_doc_linking_to_them(tmp_path: Path) -> None:
     graph = DocGraph.from_index(_index(tmp_path, "docvault"))
 

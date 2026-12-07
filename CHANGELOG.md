@@ -360,6 +360,19 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   out, the note now says how many test-file symbols were not searched
   and still suggests `--include-tests`, since the only match can sit in
   a test file.
+- **A wikilink whose name several notes share goes to the nearest
+  one.** In a vault that keeps a copy of each note per language or
+  section, `[[Search]]` from `fr/Plugins/Home.md` was `AMBIGUOUS`
+  between `en/` and `fr/` (and dropped with no trace past 5 homes), so
+  translated sections linked nothing and sat outside every doc
+  community. The link now goes to the one note sharing the most leading
+  folders with the linking note, tier `INFERRED`; a link still tied
+  stays `AMBIGUOUS`. A bare `[[Name]]` in a note named `Name` goes to
+  the other page of that name in the same top folder when there is
+  one. `trace`, `communities --docs`, `summary` and `outline` now count
+  `INFERRED` doc links. On obsidian-help `AMBIGUOUS` doc links fall
+  from 5,207 to 187; `docs --stale` gains 184 `no such heading` rows
+  from links that now reach a note.
 
 ### Changed
 - **A clean `docs --stale` run says so.** It prints `dekko: no stale

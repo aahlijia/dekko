@@ -402,6 +402,108 @@ def test_a_stem_shared_by_more_than_five_docs_is_dropped(
     assert not index.dangling
 
 
+def _tree(tmp_path: Path, files: dict[str, str]) -> DocIndex:
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text)
+    return build_doc_index(tmp_path, sorted(files), [])
+
+
+def test_a_tied_wikilink_goes_to_the_copy_beside_it(tmp_path: Path) -> None:
+    index = _tree(
+        tmp_path,
+        {
+            "fr/Plugins/Home.md": (
+                "# H\n[[Search]]\n[[Search#Options]]\n[[Search#Gone]]\n"
+            ),
+            "en/Plugins/Search.md": "# Search\n## Options\n",
+            "fr/Plugins/Search.md": "# Search\n## Options\n",
+        },
+    )
+
+    assert _edges(index) == {
+        ("fr/Plugins/Home.md", "fr/Plugins/Search.md", "", "INFERRED"),
+        ("fr/Plugins/Home.md", "fr/Plugins/Search.md", "Options", "INFERRED"),
+    }
+    assert all(not e.candidates for e in index.edges)
+    assert _dangling(index) == {
+        ("fr/Plugins/Home.md", "Search#Gone", "no-heading")
+    }
+
+
+def test_a_tie_at_equal_depth_stays_ambiguous(tmp_path: Path) -> None:
+    files = {
+        "fr/Edit/Tags.md": "# Tags\n",
+        "fr/Plugins/Tags.md": "# Tags\n",
+        "fr/Note.md": "# N\n[[Tags]]\n",
+        "fr/Plugins/Home.md": "# H\n[[Tags]]\n",
+    }
+
+    edges = _edges(_tree(tmp_path, files))
+
+    assert edges == {
+        ("fr/Note.md", "fr/Edit/Tags.md|fr/Plugins/Tags.md", "", "AMBIGUOUS"),
+        ("fr/Plugins/Home.md", "fr/Plugins/Tags.md", "", "INFERRED"),
+    }
+
+
+def test_a_pick_among_more_than_five_homes_is_kept(tmp_path: Path) -> None:
+    files = {f"many/{x}/Same.md": "# Same\n" for x in "abcdef"}
+    files["many/a/Index.md"] = "# I\n[[Same]]\n"
+    files["Root.md"] = "# R\n[[Same]]\n"
+
+    index = _tree(tmp_path, files)
+
+    assert _edges(index) == {
+        ("many/a/Index.md", "many/a/Same.md", "", "INFERRED")
+    }
+    assert not index.dangling
+
+
+def test_a_tied_path_wikilink_goes_to_the_nearest(tmp_path: Path) -> None:
+    index = _tree(
+        tmp_path,
+        {
+            "fr/Notes/Home.md": "# H\n[[Plugins/Search]]\n",
+            "en/Plugins/Search.md": "# S\n",
+            "fr/Plugins/Search.md": "# S\n",
+        },
+    )
+
+    assert _edges(index) == {
+        ("fr/Notes/Home.md", "fr/Plugins/Search.md", "", "INFERRED")
+    }
+
+
+def test_a_bare_wikilink_to_its_own_name_means_the_other_page(
+    tmp_path: Path,
+) -> None:
+    index = _tree(
+        tmp_path,
+        {
+            "sk/Edit/Tags.md": "# Tags\n[[Tags]]\n[[Tags#Usage]]\n## Usage\n",
+            "sk/Plugins/Tags.md": "# Tags\n",
+        },
+    )
+
+    assert _edges(index) == {
+        ("sk/Edit/Tags.md", "sk/Plugins/Tags.md", "", "INFERRED"),
+        ("sk/Edit/Tags.md", "sk/Edit/Tags.md", "Usage", "INFERRED"),
+    }
+
+
+def test_a_self_link_with_no_rival_nearby_stays_a_tie(tmp_path: Path) -> None:
+    index = _tree(
+        tmp_path,
+        {
+            "sk/Tags.md": "# Tags\n[[Tags]]\n",
+            "en/Tags.md": "# Tags\n",
+        },
+    )
+
+    assert _edges(index) == {("sk/Tags.md", "sk/Tags.md", "", "INFERRED")}
+
+
 def test_an_embedded_image_is_not_a_doc_link(tmp_path: Path) -> None:
     (tmp_path / "Home.md").write_text("# H\n![[chart.png]]\n")
 

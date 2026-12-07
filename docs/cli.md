@@ -2245,8 +2245,14 @@ What counts as a link to another doc:
   reported `missing`. Toctree globs, `self` and URLs are skipped.
 - A wikilink, Obsidian style: `[[Note]]`, `[[folder/Note]]`,
   `[[Note#Heading]]`, `[[Note|shown text]]` and embeds `![[Note]]`.
-  A bare name matches any doc with that file name. When 2 to 5 docs
-  share it, the link is `AMBIGUOUS`; past 5 it's dropped. Wikilinks
+  A bare name matches any doc with that file name. When several docs
+  share it, the link goes to the one sharing the most leading folders
+  with the linking doc (`[[Search]]` from `fr/Plugins/Home.md` reaches
+  `fr/Plugins/Search.md`, not `en/Plugins/Search.md`), tier
+  `INFERRED`. A bare `[[Name]]` in a doc named `Name` skips itself when
+  another `Name` sits in the same top folder. When two or more stay
+  tied, the link is `AMBIGUOUS` with 2 to 5 docs and dropped past 5.
+  Wikilinks
   inside code are ignored, so a shell `[[ -f x ]]` never counts.
 - A `#heading` on any of these lands on that heading. dekko reads an
   explicit id (`## Install {#install}`, as mdBook and Pandoc write it)

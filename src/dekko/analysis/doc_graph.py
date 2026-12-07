@@ -13,7 +13,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 
-from dekko.core.doc_edges import EXTRACTED, is_test_doc
+from dekko.core.doc_edges import AMBIGUOUS, is_test_doc
 from dekko.render.mapfile import MapIndex
 
 # Table-of-contents files by name: mdBook, docsify, Jupyter Book.
@@ -166,7 +166,7 @@ def _edges(index: MapIndex, docs: set[str]) -> dict[tuple[str, str], int]:
     out: Counter[tuple[str, str]] = Counter()
     for edge in index.doc_edges:
         source = index.doc_sections[edge.section].path
-        if edge.tier != EXTRACTED or source == edge.target:
+        if edge.tier == AMBIGUOUS or source == edge.target:
             continue
         if source in docs and edge.target in docs:
             out[(source, edge.target)] += 1
