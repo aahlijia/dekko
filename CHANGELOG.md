@@ -355,6 +355,11 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   `note: the stale map took N s to regenerate` to stderr, so a pause
   before the answer has a reason. Before, only repos with 5,000+ mapped
   files got a note.
+- **`sanity` cause labels use a colon.** Every cause label now
+  separates its two halves with a colon instead of a dash
+  (`comment mention: not a call site ...`), matching the doc-prose
+  label. A script that matches a label's full text needs the new form;
+  the first half of each label is unchanged.
 
 ### Performance
 - **Doc parsing is about 2.5x faster.** Lines and words that can't hold

@@ -525,7 +525,7 @@ of `unexplained miss`:
   1.8.2 a Java constructor reference `.map(Entry::new)`: the map
   already holds that line as a reference edge to the target (Python,
   JS/TS, Go, Java), and the row says `passed or stored as a value,
-  not called — dekko has this as a reference (see: dekko query callers
+  not called: dekko has this as a reference (see: dekko query callers
   <target>, 'referenced (not called)')`. `query callers` lists those
   references below the callers since 1.6.11. Only when the file
   could really have made that reference: it defines the target,
@@ -605,7 +605,7 @@ file keeps its own label under all three.
 a constructor of one, a Java or Kotlin line that names the type without
 constructing it reads `names the type without constructing it (a type
 position, path, generic argument, static member access, cast or class
-literal) — not a call site`: `ConfigurationPropertyName
+literal): not a call site`: `ConfigurationPropertyName
 oldName = property.getName();`, `List<Name> all`, `Name.of("a")`,
 `Name.class`, `(Name) o`, `o instanceof Name`, `new Name[3]`. It holds
 only when no occurrence of the name on the line could construct it:
@@ -626,7 +626,7 @@ reach (`private` outside its own file, Java package-private outside
 its own package, or a member of a private or package-private type), so
 a grep hit there names some other type's method. It reads `the target
 is private to its file or package (or sits in a private type), so this
-line names some other type's same-named method — not a miss`, even on
+line names some other type's same-named method: not a miss`, even on
 a `x.name(` line that would otherwise read as a qualified call. On
 spring-boot, every one of the 729 other-file `.extracting(` lines for
 the private `ItemMetadataAssert.extracting` reads this way.
@@ -637,7 +637,7 @@ repo's own `ErrorPage` in another package, `org.other.Tool.m(..)` can't
 be the repo's `Tool.m`, and `new Other.Inner()` can't be `Outer.Inner`;
 the resolver reads the written path the same way. Such a line reads
 `written through another package's or type's qualified name, so it
-names a different type — not a miss`, instead of a qualified-call
+names a different type: not a miss`, instead of a qualified-call
 label.
 
 **A site the map attributed to a same-named sibling, since 1.5.9.**
@@ -645,7 +645,7 @@ When two unrelated symbols share a bare name (a 1-arg `errorMessage(e)`
 helper and a 2-arg one elsewhere), a grep-only row for one of them
 whose `(path, line)` the map records as a call site or a value
 reference of the *other* reads `dekko attributes this line to a
-different, same-named declaration (see resolved_to) — a miss only if
+different, same-named declaration (see resolved_to): a miss only if
 that attribution is wrong`, with the sibling's id on the row
 (`resolved_to` in `--json`, `(resolved to <id>)` in text). It is an
 index fact, exact to the line, so it takes precedence over every shape
@@ -665,10 +665,10 @@ recorded on the class and on the overload its arguments pick. Since
 `resolved to another constructor of the same class (see resolved_to)`,
 and a row the map gave only to the class, from a caller whose
 arguments fit two or more overloads equally, reads `a construction
-whose arguments fit 2+ constructors of the class — recorded on the
+whose arguments fit 2+ constructors of the class: recorded on the
 class, not on one overload (see: dekko query callers <class>)`. Since
 1.8.2 a Java `X::new` line the map recorded as a reference to the
-class reads ``a constructor reference (`X::new`) — recorded on the
+class reads ``a constructor reference (`X::new`): recorded on the
 class, since the functional interface it is passed to picks the
 overload``: the reference names a constructor only when the class has
 exactly one the line can reach.
@@ -680,18 +680,18 @@ the line, and named as such:
   an interface, type alias or enum (an interface member signature,
   `readonly count?: number`, a generic parameter default, an enum
   member, any comment or string in there) reads `inside an interface,
-  type-alias or enum body — a type context, never a call site`. Not
+  type-alias or enum body: a type context, never a call site`. Not
   `class`/`struct`/`trait` bodies, which hold code. It sits below the
   comment rungs and below a recorded reference of the target (a fact
   about the target beats one about the line), above every other shape.
 - *A recursive self-call.* A bare `name(` inside the target's own span
-  reads `recursive call inside the symbol's own body — dekko records
+  reads `recursive call inside the symbol's own body: dekko records
   no self edges by design`. Decided per target: the same line is a
   plain call for a same-named sibling. Since 1.6.11 a function or
   method target's own name *mentioned* without a call inside its own
   body (`setTimeout(doRefresh, 1000)` inside `doRefresh`, a same-named
   field `self.blame` inside `fn blame`) reads `mention inside the
-  symbol's own body, not a call — never a missed caller (dekko records
+  symbol's own body, not a call: never a missed caller (dekko records
   no self edges by design)`. Only rows no more specific cause claimed;
   a type's body holds methods that are callers of their own, so not
   for types.
@@ -699,7 +699,7 @@ the line, and named as such:
   file imports the bare name from a source the map could not place in
   the repo (`import { appendFileSync } from 'fs'`) or from a repo file
   other than the target's, the row reads `this file imports a
-  different declaration of the name (see bound_to) — the resolver
+  different declaration of the name (see bound_to): the resolver
   bound the name to that import, not the target`, with the module
   string or repo path on the row (`bound_to` in `--json`, `(bound to
   fs)` in text). Applied only to rows the ladder left `unexplained` or
@@ -711,8 +711,8 @@ the line, and named as such:
   through it gets no such label and the row stays a miss.
 - *A heritage clause the map recorded.* `export class FocusEvent
   extends TerminalEvent {` on a type target whose subtype the map
-  resolved reads `heritage clause (extends/implements) the map records
-  — not a call site; see: dekko query subtypes <target>`, over any
+  resolved reads `heritage clause (extends/implements) the map records:
+  not a call site; see: dekko query subtypes <target>`, over any
   shape cause. A clause the map resolved to a same-named *sibling*
   reads as resolved elsewhere; a clause the map did not resolve keeps
   the `extends`/`implements` shape under `type position`.
@@ -749,7 +749,7 @@ of claude-code's 1,902 JS/TS files) gets no state-based cause at all.
 The line shapes that rode in with this:
 
 - A trailing comment after code (`since: number; // timestamp of last
-  mood change`) reads `comment mention — not a call site (a trailing
+  mood change`) reads `comment mention: not a call site (a trailing
   comment after code on the line)`: the name is in the comment part
   and absent from the code part, strings blanked first. JS/TS, the `#`
   grammars (Python, Bash, Ruby) and the C family.
@@ -766,15 +766,15 @@ The line shapes that rode in with this:
 - A JSX attribute `name="..."`/`name={...}` (`.tsx`/`.jsx`) reads as an
   object key does; `action={action}` keeps a bare `action` and falls
   through to the shadow pass. JSX text between `>` and `<`
-  (`<span>debug this</span>`) reads `JSX text content — literal text,
+  (`<span>debug this</span>`) reads `JSX text content: literal text,
   not a call site`; a text line with no tag on it is left alone.
 - An `abstract`/`declare` method, an interface member `name(params):
   Type;` or a `function name(params): Type;` overload with no body reads
   `a method or function signature with this name (abstract, interface
-  member or overload) — a declaration, not a call site`.
+  member or overload): a declaration, not a call site`.
 - `x.name` with no `(` after it, on a line the map records no read for,
   reads `a property access of a same-named member (`x.name`), not a
-  call — line-shape match; the map records no read at this line`, the
+  call: line-shape match; the map records no read at this line`, the
   shape twin of the tier-1 property read.
 - An alias-only re-export `export { a as b };` and a member line of a
   multi-line `export {` list read as import statements; a
@@ -809,7 +809,7 @@ grep-only rows move.
 Python since 1.8.15).**
 A second pass over whatever is still `unexplained` after every shape
 above: a use of a local declared earlier in an enclosing scope reads
-as `use of a same-named local declared earlier in an enclosing scope —
+as `use of a same-named local declared earlier in an enclosing scope:
 not a reference to the target; scope heuristic, not a parse`, with the
 declaration's own line riding on the row (`decl_line` in `--json`,
 `(declared at line N)` in text) — never a per-hit line in the cause

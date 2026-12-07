@@ -199,14 +199,14 @@ DEFAULT_REPORT_LIMIT = 200
 # no external row, no ambiguous row. The rows the resolver did decide
 # get ``CAUSE_RECORDED_EXTERNAL`` / ``CAUSE_RECORDED_AMBIGUOUS`` instead.
 CAUSE_QUALIFIED_CALL = (
-    "qualified call the map has no record of — known resolver blind spot"
+    "qualified call the map has no record of: known resolver blind spot"
 )
 # Tier 1: the map records an external call of the name at this exact
 # line, so the resolver did see the call and placed its receiver
 # outside the repo (``Object.entries``, a local ``Set``'s ``add``). The
 # callee text rides on the row as ``external_callee``.
 CAUSE_RECORDED_EXTERNAL = (
-    "dekko recorded this call as external (see external_callee) — a "
+    "dekko recorded this call as external (see external_callee): a "
     "miss only if that receiver is a repo type"
 )
 # The map's ambiguous rows carry no line numbers, so this is keyed by
@@ -224,15 +224,15 @@ _QUALIFIED_FAMILY = frozenset(
 # A call through a field (``this.client.get(..)``), told apart by what
 # the field's declared type says (``receiver_field_state``).
 CAUSE_FOREIGN_RECEIVER_TYPE = (
-    "call on a receiver whose declared type is outside the repo — "
+    "call on a receiver whose declared type is outside the repo: "
     "nothing to resolve to"
 )
 CAUSE_UNTYPED_FIELD = (
-    "call through a field with no declared or inferred type — "
+    "call through a field with no declared or inferred type: "
     "the resolver cannot type the receiver"
 )
 CAUSE_INTERFACE_MEMBER_UNIMPLEMENTED = (
-    "call on an interface member no repo type implements — "
+    "call on an interface member no repo type implements: "
     "nothing to resolve to"
 )
 _FIELD_STATE_CAUSES = {
@@ -241,7 +241,7 @@ _FIELD_STATE_CAUSES = {
     "interface": CAUSE_INTERFACE_MEMBER_UNIMPLEMENTED,
 }
 CAUSE_UNSUPPORTED_LANGUAGE = (
-    "unparsed-language file — dekko can't parse this file at all"
+    "unparsed-language file: dekko can't parse this file at all"
 )
 # Docs are indexed for their links, never for calls, so a doc line is
 # prose that names the symbol, not a call the resolver missed.
@@ -261,7 +261,7 @@ CAUSE_BUILD_SCRIPT = (
 # wrong answer for an index fact. zed: 120 of one symbol's 407
 # unexplained rows sat in a single 1.3 MB test file.
 CAUSE_NOT_MAPPED = (
-    "file not in the map (too large, generated, or excluded) — dekko "
+    "file not in the map (too large, generated, or excluded): dekko "
     "never parsed it; see dekko map --max-file-size"
 )
 CAUSE_TEST_FILTER = (
@@ -272,7 +272,7 @@ CAUSE_GENERIC_NAME = (
     "not exact"
 )
 CAUSE_COMMENT_MENTION = (
-    "comment mention — not a call site (near the symbol's own "
+    "comment mention: not a call site (near the symbol's own "
     "definition, or in its file's leading header comment)"
 )
 # A comment line is never a call site wherever it sits, so the old "only
@@ -280,20 +280,20 @@ CAUSE_COMMENT_MENTION = (
 # zone survives in the wording instead, so a row still says how much
 # context backs it.
 CAUSE_COMMENT_ELSEWHERE = (
-    "comment mention — not a call site (a comment line, away from the "
+    "comment mention: not a call site (a comment line, away from the "
     "symbol's definition)"
 )
 CAUSE_IMPORT_STATEMENT = (
-    "import/require statement naming the symbol — not a call site"
+    "import/require statement naming the symbol: not a call site"
 )
 CAUSE_TYPE_ANNOTATION = (
     "type position (annotation, generic argument, construction, or "
-    "enum payload) — not a call site"
+    "enum payload): not a call site"
 )
 # Tier 1: the map already holds this exact
 # (path, line) as a value-reference edge to the target. Not a guess.
 CAUSE_VALUE_REFERENCE = (
-    "passed or stored as a value, not called — dekko has this as a "
+    "passed or stored as a value, not called: dekko has this as a "
     "reference (see: dekko query callers <target>, 'referenced (not "
     "called)')"
 )
@@ -301,21 +301,21 @@ CAUSE_VALUE_REFERENCE = (
 # the receiver of a static member (``Cursor.fromText(..)``). Not a
 # construction, and not the class "passed or stored as a value".
 CAUSE_STATIC_MEMBER_REFERENCE = (
-    "names the class as the receiver of a static member (`Name.member`) "
-    "— dekko records it as a reference to the class, not a call of it"
+    "names the class as the receiver of a static member (`Name.member`):"
+    " dekko records it as a reference to the class, not a call of it"
 )
 # Tier 2: a line-shape match in a language whose spec has no
 # ``reference_query``. The label says it is a shape match and names
 # what dekko can't see, per this module's "admit what you don't know"
 # rule.
 CAUSE_VALUE_REFERENCE_UNRESOLVED = (
-    "looks passed or stored as a value, not called (line-shape match) "
-    "— dekko records no value references for this file's language; a "
+    "looks passed or stored as a value, not called (line-shape match):"
+    " dekko records no value references for this file's language; a "
     "known blind spot, not a call the resolver missed"
 )
 CAUSE_LOCAL_BINDING_OR_LITERAL = (
     "matches an unrelated local variable/parameter declaration, an "
-    "object key/field, or a string literal value — not a reference to "
+    "object key/field, or a string literal value: not a reference to "
     "the target"
 )
 # JS/TS, Java and Kotlin (see ``_JS_SHAPE_GRAMMARS`` and
@@ -324,23 +324,23 @@ CAUSE_LOCAL_BINDING_OR_LITERAL = (
 # unexplained shape on the TS repos measured (claude-code: 2,116 of
 # 4,319 rows), mostly log messages naming a class.
 CAUSE_STRING_MENTION = (
-    "mention inside a string or template text — not a call site"
+    "mention inside a string or template text: not a call site"
 )
 # Tier 1, JS/TS: the map records a property read of this name at this
 # exact line (``MapIndex.reads_by_name``), and the line has no bare call
 # of it.
 CAUSE_PROPERTY_READ = (
-    "a property read of a same-named field (`x.name`), not a call — "
+    "a property read of a same-named field (`x.name`), not a call: "
     "dekko records it as a read"
 )
 CAUSE_LIKELY_EXTERNAL_COLLISION = (
     "likely an unrelated external-library method sharing this bare "
-    "name — no other repo-defined candidate exists, and neither this "
+    "name: no other repo-defined candidate exists, and neither this "
     "line nor this file's imports mention the target's declaring type"
 )
 CAUSE_CROSS_FILE_COLLISION = (
     "call-shaped reference to a different, same-named declaration "
-    "elsewhere in the repo — not a miss on the target"
+    "elsewhere in the repo: not a miss on the target"
 )
 # Tier 1: the map records this exact (path, line) as a call site or a
 # value reference of a *different* symbol with the target's bare name
@@ -352,14 +352,14 @@ CAUSE_CROSS_FILE_COLLISION = (
 # what dekko decided rather than that it decided right.
 CAUSE_RESOLVED_ELSEWHERE = (
     "dekko attributes this line to a different, same-named declaration "
-    "(see resolved_to) — a miss only if that attribution is wrong"
+    "(see resolved_to): a miss only if that attribution is wrong"
 )
 # Tier 1, per constructor target: the line constructs the target's
 # class, and the map put the construction on the class because its
 # arguments fit more than one constructor equally. The class is not a
 # rival declaration, so ``CAUSE_RESOLVED_ELSEWHERE`` misread it.
 CAUSE_CONSTRUCTOR_TIE = (
-    "a construction whose arguments fit 2+ constructors of the class — "
+    "a construction whose arguments fit 2+ constructors of the class: "
     "recorded on the class, not on one overload (see: dekko query "
     "callers <class>)"
 )
@@ -373,11 +373,11 @@ CAUSE_SIBLING_CONSTRUCTOR = (
 # ``X::new``. With 2+ reachable constructors the reference stays on the
 # class, so ``CAUSE_RESOLVED_ELSEWHERE`` misread it as a rival.
 CAUSE_CONSTRUCTOR_REFERENCE = (
-    "a constructor reference (`X::new`) — recorded on the class, since "
+    "a constructor reference (`X::new`): recorded on the class, since "
     "the functional interface it is passed to picks the overload (see: "
     "dekko query callers <class>, 'referenced (not called)')"
 )
-CAUSE_UNEXPLAINED = "unexplained miss — inspect manually"
+CAUSE_UNEXPLAINED = "unexplained miss: inspect manually"
 # Tier 2: a value-position use of a same-named local declared earlier
 # in the enclosing function (``const errorMessage = ...`` four lines
 # above ``error: errorMessage,``). Measured on the 100 most-flagged
@@ -391,8 +391,8 @@ CAUSE_UNEXPLAINED = "unexplained miss — inspect manually"
 # instead (``decl_line`` in JSON, appended in text) via
 # ``_shadow_decl_lines``.
 CAUSE_SHADOWING_LOCAL = (
-    "use of a same-named local declared earlier in an enclosing scope "
-    "— not a reference to the target; scope heuristic, not a parse"
+    "use of a same-named local declared earlier in an enclosing scope:"
+    " not a reference to the target; scope heuristic, not a parse"
 )
 # Tier 1: the hit's innermost enclosing symbol is an interface, type
 # alias or enum. Nothing inside one is a call: member signatures,
@@ -401,14 +401,14 @@ CAUSE_SHADOWING_LOCAL = (
 # hold code. The largest leftover bucket on the TS repos measured
 # (570 rows on claude-code, 1,911 on cline).
 CAUSE_TYPE_CONTEXT = (
-    "inside an interface, type-alias or enum body — a type context, "
+    "inside an interface, type-alias or enum body: a type context, "
     "never a call site"
 )
 # Tier 1, per target: a call-shaped line inside the target's own
 # span. ``resolver._record_edge`` drops ``caller_id == target_id`` on
 # purpose, so the missing edge is the resolver's design, not a miss.
 CAUSE_SELF_RECURSION = (
-    "recursive call inside the symbol's own body — dekko records no "
+    "recursive call inside the symbol's own body: dekko records no "
     "self edges by design"
 )
 # Tier 1, per target: the hit's file imports the bare name from a
@@ -424,12 +424,12 @@ CAUSE_SELF_RECURSION = (
 # None of them can be a caller the map missed: even a real self
 # reference is never an edge.
 CAUSE_SELF_MENTION = (
-    "mention inside the symbol's own body, not a call — never a missed "
+    "mention inside the symbol's own body, not a call: never a missed "
     "caller (dekko records no self edges by design)"
 )
 CAUSE_IMPORT_BOUND_ELSEWHERE = (
     "this file imports a different declaration of the name (see "
-    "bound_to) — the resolver bound the name to that import, not the "
+    "bound_to): the resolver bound the name to that import, not the "
     "target"
 )
 # Tier 1, per target: ``heritage_lines`` holds this exact line as an
@@ -437,7 +437,7 @@ CAUSE_IMPORT_BOUND_ELSEWHERE = (
 # map resolved to a same-named sibling reads as resolved elsewhere
 # instead (``_attributed_sites`` carries heritage sites too).
 CAUSE_HERITAGE = (
-    "heritage clause (extends/implements) the map records — not a call "
+    "heritage clause (extends/implements) the map records: not a call "
     "site; see: dekko query subtypes <target>"
 )
 # The remaining shape causes name a line whose only mention of the
@@ -445,15 +445,15 @@ CAUSE_HERITAGE = (
 # that also calls the name bare, so a real missed call never hides
 # behind one.
 CAUSE_TRAILING_COMMENT = (
-    "comment mention — not a call site (a trailing comment after code "
+    "comment mention: not a call site (a trailing comment after code "
     "on the line)"
 )
-CAUSE_JSX_TEXT = "JSX text content — literal text, not a call site"
+CAUSE_JSX_TEXT = "JSX text content: literal text, not a call site"
 # JS/TS, Python and Rust: the line assigns to the name
 # (``activityCallback = cb``, ``count += 1``). A write is never a call;
 # ``==`` and a call refuse the shape. Applied only to a row the ladder
 # left open (``_refine_cause``).
-CAUSE_ASSIGNMENT = "assignment to the name — a write, not a call"
+CAUSE_ASSIGNMENT = "assignment to the name: a write, not a call"
 _ASSIGNMENT_GRAMMARS = frozenset(
     {"javascript", "typescript", "tsx", "python", "rust"}
 )
@@ -464,12 +464,12 @@ _ASSIGNMENT_OPEN_CAUSES = frozenset(
 )
 CAUSE_SIGNATURE = (
     "a method or function signature with this name (abstract, interface "
-    "member or overload) — a declaration, not a call site"
+    "member or overload): a declaration, not a call site"
 )
 # Tier 2 sibling of ``CAUSE_PROPERTY_READ``: the ``x.name`` shape with
 # no ``(`` after it, on a line the map records no read for.
 CAUSE_PROPERTY_ACCESS_SHAPE = (
-    "a property access of a same-named member (`x.name`), not a call — "
+    "a property access of a same-named member (`x.name`), not a call: "
     "line-shape match; the map records no read at this line"
 )
 # Java and Kotlin, type targets only: the line names the type and no
@@ -484,7 +484,7 @@ CAUSE_PROPERTY_ACCESS_SHAPE = (
 # ``Task`` 989, ``SharedString`` 698 unexplained rows were this.
 CAUSE_TYPE_MENTION = (
     "names the type without constructing it (a type position, path, "
-    "generic argument, static member access, cast or class literal) — "
+    "generic argument, static member access, cast or class literal): "
     "not a call site"
 )
 # Java and Kotlin, per target: the target is private to its file or
@@ -495,7 +495,7 @@ CAUSE_TYPE_MENTION = (
 CAUSE_NOT_REACHABLE = (
     "the target is private to its file or package (or sits in a "
     "private type), so this line names some other type's same-named "
-    "method — not a miss"
+    "method: not a miss"
 )
 # Java and Kotlin, per target: the line writes the name through a
 # package or outer-type path the target isn't on (``new a.b.ErrorPage()``
@@ -503,7 +503,7 @@ CAUSE_NOT_REACHABLE = (
 # (``resolver.jvm_off_written_path``). Relabels a qualified-call row too.
 CAUSE_OTHER_PACKAGE = (
     "written through another package's or type's qualified name, so it "
-    "names a different type — not a miss"
+    "names a different type: not a miss"
 )
 # Per target: the resolver can't link a call on the hit's line to the
 # target's language (``resolver.can_link_across``: Java and Kotlin, the
@@ -526,7 +526,7 @@ CAUSE_OTHER_LANGUAGE = (
 # Fixed text: a per-language variant would split the ``--all`` bucket.
 CAUSE_BARE_IDENTIFIER_NOT_METHOD = (
     "bare identifier, not the method: a method in this language is only "
-    "reached through a receiver (`x.name(..)`) or a path (`T::name`) — "
+    "reached through a receiver (`x.name(..)`) or a path (`T::name`): "
     "this names a local, parameter, field or type"
 )
 _BARE_NOT_METHOD_GRAMMARS = frozenset(
