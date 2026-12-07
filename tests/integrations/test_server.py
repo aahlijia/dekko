@@ -2628,3 +2628,145 @@ def test_a_root_that_is_a_file_says_so(tmp_path: Path) -> None:
     result = _call(ctx, "map_status", {"root": str(file_root)})
     assert result["isError"] is True
     assert "is not a directory" in result["content"][0]["text"]
+
+
+DOCS = {
+    "a.py": (
+        "def f() -> int:\n    return 1\n\n\n"
+        "def README() -> int:\n    return f()\n\n\n"
+        "class index:\n    def md(self) -> int:\n        return f()\n"
+    ),
+    "README.md": (
+        "# Project\n\nIntro.\n\n## Install\n\n"
+        "Call [`f`](a.py) and read the [guide](docs/guide.md).\n"
+    ),
+    "docs/guide.md": "# Guide\n\nBack to [install](../README.md#install).\n",
+    "index.md": "# Index\n\nSee the [guide](docs/guide.md).\n",
+    "b.py": "class ledger_page:\n    def md(self) -> int:\n        return 2\n",
+}
+
+
+def _ok_text(ctx: server.Context, tool: str, arguments: dict) -> str:
+    result = _call(ctx, tool, arguments)
+    assert result["isError"] is False, result["content"][0]["text"]
+    return result["content"][0]["text"]
+
+
+def test_query_symbol_on_a_doc_lists_the_code_it_names(
+    make_mapped_repo: RepoFactory,
+) -> None:
+    ctx = _ctx(make_mapped_repo(DOCS))
+    text = _ok_text(ctx, "query_symbol", {"symbol": "README.md"})
+    assert "Install (README.md:5)" in text
+    assert "-> a.py" in text
+
+
+def test_query_symbol_on_a_doc_heading_keeps_that_section(
+    make_mapped_repo: RepoFactory,
+) -> None:
+    ctx = _ctx(make_mapped_repo(DOCS))
+    text = _ok_text(ctx, "query_symbol", {"symbol": "README.md#install"})
+    assert "Install (README.md:5)" in text
+    assert "Project" not in text
+
+
+def test_find_usages_on_a_doc_lists_the_sections_linking_to_it(
+    make_mapped_repo: RepoFactory,
+) -> None:
+    ctx = _ctx(make_mapped_repo(DOCS))
+    text = _ok_text(ctx, "find_usages", {"name": "docs/guide.md"})
+    assert "README.md:5  Install" in text
+    assert "index.md:1  Index" in text
+
+
+def test_find_usages_on_a_doc_heading_lists_links_to_that_heading(
+    make_mapped_repo: RepoFactory,
+) -> None:
+    ctx = _ctx(make_mapped_repo(DOCS))
+    text = _ok_text(ctx, "find_usages", {"name": "README.md#install"})
+    assert "docs/guide.md:1  Guide" in text
+
+
+def test_context_pack_on_a_doc_has_code_and_links_both_ways(
+    make_mapped_repo: RepoFactory,
+) -> None:
+    ctx = _ctx(make_mapped_repo(DOCS))
+    text = _ok_text(ctx, "get_context_pack", {"target": "README.md"})
+    code, linked_from, links_to = text.split("\n\n")
+    assert "code it names:\nInstall (README.md:5)" in code
+    assert "-> a.py" in code
+    assert linked_from.startswith("linked from:")
+    assert "docs/guide.md:1  Guide" in linked_from
+    assert links_to.startswith("links to:")
+    assert "docs/guide.md -> docs/guide.md" in links_to
+
+
+def test_a_symbol_that_reads_like_a_doc_stays_a_symbol(
+    make_mapped_repo: RepoFactory,
+) -> None:
+    # `index.md` is both a doc and the qualname of `index.md()`; a
+    # bare `README` names the function, never README.md.
+    ctx = _ctx(make_mapped_repo(DOCS))
+    assert "index.md(self) -> int" in _ok_text(
+        ctx, "query_symbol", {"symbol": "index.md"}
+    )
+    assert "README() -> int" in _ok_text(
+        ctx, "query_symbol", {"symbol": "README"}
+    )
+
+
+def test_a_folder_or_unknown_doc_is_not_a_doc_target(
+    make_mapped_repo: RepoFactory,
+) -> None:
+    ctx = _ctx(make_mapped_repo(DOCS))
+    for tool, args in (
+        ("query_symbol", {"symbol": "docs"}),
+        ("query_symbol", {"symbol": "docs/"}),
+        ("find_usages", {"name": "docs"}),
+    ):
+        result = _call(ctx, tool, args)
+        assert result["isError"] is True
+        text = result["content"][0]["text"]
+        assert "no symbol matches" in text or "no external reference" in text
+
+
+def test_an_ambiguous_doc_name_lists_the_candidates(
+    make_mapped_repo: RepoFactory,
+) -> None:
+    ctx = _ctx(make_mapped_repo({**DOCS, "other/guide.md": "# Other\n"}))
+    for tool, args in (
+        ("query_symbol", {"symbol": "guide.md"}),
+        ("find_usages", {"name": "guide.md"}),
+        ("get_context_pack", {"target": "guide.md"}),
+    ):
+        result = _call(ctx, tool, args)
+        assert result["isError"] is True
+        text = result["content"][0]["text"]
+        assert "'guide.md' is ambiguous" in text
+        assert "docs/guide.md" in text and "other/guide.md" in text
+
+
+def test_a_doc_shaped_symbol_name_stays_a_symbol(
+    make_mapped_repo: RepoFactory,
+) -> None:
+    # No doc is named ledger_page.md, but a method's qualname reads so.
+    ctx = _ctx(make_mapped_repo(DOCS))
+    assert "ledger_page.md(self) -> int" in _ok_text(
+        ctx, "query_symbol", {"symbol": "ledger_page.md"}
+    )
+
+
+def test_a_doc_path_that_names_nothing_says_it_is_not_a_doc(
+    make_mapped_repo: RepoFactory,
+) -> None:
+    ctx = _ctx(make_mapped_repo(DOCS))
+    for tool, args in (
+        ("query_symbol", {"symbol": "docs/gide.md"}),
+        ("find_usages", {"name": "docs/gide.md"}),
+        ("get_context_pack", {"target": "docs/gide.md#x"}),
+    ):
+        result = _call(ctx, tool, args)
+        assert result["isError"] is True
+        text = result["content"][0]["text"]
+        assert "'docs/gide.md' is not an indexed doc" in text
+        assert "did you mean: docs/guide.md" in text

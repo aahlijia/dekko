@@ -2102,7 +2102,9 @@ only the references at its own tier. `query symbol` (and the MCP
 and `context` and `workset` packs carry the top two. Those lines skip
 `AMBIGUOUS` sections, which `query docs` still lists, and mark an
 `INFERRED` section with `(inferred)`. Those are the
-first rows a tight `--budget` drops.
+first rows a tight `--budget` drops. Over MCP, `query_symbol` on a doc
+path answers as `query refs`, `find_usages` on one as `query docs`, and
+`get_context_pack` on one gives both plus the doc's own doc links.
 
 Editing a doc makes the map stale, the same as editing code, so the
 next read command rebuilds it and doc answers never lag behind the

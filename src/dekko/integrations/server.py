@@ -27,7 +27,9 @@ from dekko import selfcheck
 from dekko.analysis import affected
 from dekko.analysis import ambiguous
 from dekko.analysis import contextpack
+from dekko.analysis import docs as docs_mod
 from dekko.core.resolver import PoolStalledError
+from dekko.core.walker import DOC_EXTENSIONS
 from dekko.storage import ledger as ledger_mod
 from dekko.render import mapfile
 from dekko.storage import notes as notes_mod
@@ -41,6 +43,7 @@ from dekko.analysis import summary
 from dekko.analysis import trace
 from dekko.analysis import unused
 from dekko.analysis import workset as workset_mod
+from dekko.textutil import fit_to_budget
 
 SERVER_NAME = "dekko"
 PROTOCOL_VERSION = "2025-06-18"
@@ -692,7 +695,11 @@ def _hidden_tests_note(action: str, hidden: int, sites: int) -> str:
 
 
 def tool_query_symbol(ctx: Context, args: dict) -> str:
-    """Signature card for one symbol."""
+    """Signature card for one symbol, or the code a doc names."""
+    target = _require(args, "symbol")
+    index = _index_for(ctx, args)
+    if _doc_target(index, target):
+        return _doc_query(index, "refs", target, DEFAULT_RELATION_BUDGET, 50)
     return _relation_tool(ctx, "symbol", args)
 
 
@@ -712,6 +719,8 @@ def tool_find_usages(ctx: Context, args: dict) -> str:
     name = _require(args, "name")
     limit = _limit_arg(args)
     budget = _budget_arg(args, DEFAULT_RELATION_BUDGET)
+    if _doc_target(index, name):
+        return _doc_query(index, "docs", name, budget, limit)
     code, out, err = _capture(
         lambda: query.run(
             index, "uses", name, as_json=False, limit=limit, budget=budget
@@ -826,6 +835,8 @@ def tool_get_context_pack(ctx: Context, args: dict) -> str:
     hops = _int_arg(args, "hops", 1)
     budget = _budget_arg(args, DEFAULT_RELATION_BUDGET)
     with_source = _bool_arg(args, "with_source", False)
+    if _doc_target(index, target):
+        return _doc_pack(index, target, budget)
     root = _root_of(ctx, args)
     task = _task_of(ctx, args)
     code, out, err = _capture(
@@ -843,6 +854,95 @@ def tool_get_context_pack(ctx: Context, args: dict) -> str:
     if code != 0:
         raise ToolError(err.strip() or out.strip() or f"exit {code}")
     return _with_notes(out, err)
+
+
+def _doc_target(index: mapfile.MapIndex, target: str) -> bool:
+    """Whether a tool's target is a doc rather than a symbol.
+
+    The text before any ``#heading`` must name a doc as ``query refs``
+    reads one (its path, or a trailing part of it such as the file
+    name), or be written as a doc path, so a mistyped doc gets a doc's
+    did-you-mean rather than the closest symbols. A target that also
+    names any symbol stays a symbol, and a bare stem (``README``) or a
+    folder (``docs``) is never a doc here.
+    """
+    doc = target.partition("#")[0]
+    if not doc:
+        return False
+    if not (
+        docs_mod.match_doc(index, doc) or doc.lower().endswith(DOC_EXTENSIONS)
+    ):
+        return False
+    return not query.resolve_target(index, target)[1]
+
+
+def _require_one_doc(index: mapfile.MapIndex, target: str) -> None:
+    """Fail with the CLI's reply unless ``target`` names exactly one doc."""
+    code, _, err = _capture(
+        lambda: docs_mod.locate_doc(index, target.partition("#")[0])[1]
+    )
+    if code != 0:
+        raise ToolError(err.strip() or f"exit {code}")
+
+
+def _doc_query(
+    index: mapfile.MapIndex,
+    action: str,
+    target: str,
+    budget: int | None,
+    limit: int,
+) -> str:
+    """Run the CLI's ``query refs``/``query docs`` on a doc target."""
+    _require_one_doc(index, target)
+    code, out, err = _capture(
+        lambda: query.run(
+            index, action, target, as_json=False, limit=limit, budget=budget
+        )
+    )
+    if code != 0:
+        raise ToolError(err.strip() or out.strip() or f"exit {code}")
+    return _with_notes(out, err)
+
+
+def _doc_links_out(
+    index: mapfile.MapIndex, target: str, budget: int | None
+) -> str:
+    """The doc links a doc (or one of its sections) makes, budget-capped."""
+    doc, _, heading = target.partition("#")
+    path = docs_mod.match_doc(index, doc)[0]
+    wanted = set(docs_mod.sections_of(index, path, heading or None))
+    rows = []
+    for i in index.doc_edges_out.get(path, []):
+        edge = index.doc_edges[i]
+        if edge.section not in wanted:
+            continue
+        to = edge.target
+        if not to:
+            more = len(edge.candidates) - 2
+            to = "? (" + " | ".join(edge.candidates[:2])
+            to += f" | +{more} more)" if more > 0 else ")"
+        rows.append(f"{edge.line}  {edge.text} -> {to}")
+    if not rows:
+        return f"no doc links in {target}"
+    kept, meter = fit_to_budget(rows, budget, 50)
+    return "\n".join(kept) + "\n" + meter.footer()
+
+
+def _doc_pack(index: mapfile.MapIndex, target: str, budget: int | None) -> str:
+    """A doc's context: the code it names, then the docs linking in and out.
+
+    The code refs get half the budget and each link list a quarter, so
+    no part can crowd out the others; ``0`` leaves all three uncapped.
+    """
+    _require_one_doc(index, target)
+    half = max(budget // 2, 1) if budget else budget
+    quarter = max(budget // 4, 1) if budget else budget
+    parts = [
+        ("code it names", _doc_query(index, "refs", target, half, 50)),
+        ("linked from", _doc_query(index, "docs", target, quarter, 50)),
+        ("links to", _doc_links_out(index, target, quarter)),
+    ]
+    return "\n\n".join(f"{label}:\n{text}" for label, text in parts)
 
 
 def tool_outline(ctx: Context, args: dict) -> str:
@@ -1384,7 +1484,8 @@ TOOLS: list[dict[str, Any]] = [
         "name": "query_symbol",
         "description": "Signature, kind, location, doc, fan-in/out, and "
         "notes for one symbol — the fast way to learn what a symbol is "
-        "without reading its file.",
+        "without reading its file. Given a doc path (README.md, "
+        "docs/x.md#heading), the code it names instead.",
         "inputSchema": {
             "type": "object",
             "properties": {"symbol": _SYMBOL_PROP, "root": _ROOT_PROP},
@@ -1435,7 +1536,8 @@ TOOLS: list[dict[str, Any]] = [
         "whole module — with call sites and a summary line. Calls only: "
         "type positions, JSX and property reads are not recorded; the "
         "summary's importing-file count shows what a low count leaves "
-        "out.",
+        "out. Given a doc path (or doc#heading), the doc sections that "
+        "link to it.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1560,6 +1662,8 @@ TOOLS: list[dict[str, Any]] = [
         "name": "get_context_pack",
         "description": "Compact signature neighborhood (callers/callees "
         "within N hops) for editing a symbol or file. Token-budgetable. "
+        "Given a doc path, the code it names and the docs it links to "
+        "and from. "
         'Example: target="awardXp", task="who calls this".',
         "inputSchema": {
             "type": "object",

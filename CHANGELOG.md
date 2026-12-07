@@ -376,6 +376,13 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   `AMBIGUOUS` row names two candidates and counts the rest
   (`? (a | b | +3 more)`); `--json` still lists them all. A doc with no
   code references now says how many links to other docs it has.
+- **MCP tools take a doc path.** `query_symbol` on `README.md` (or
+  `README.md#install`) lists the code that doc or section names,
+  `find_usages` lists the sections of other docs that link to it, and
+  `get_context_pack` gives both plus the doc links it makes. A target
+  that names a symbol is still that symbol, and a doc path that names
+  nothing says `is not an indexed doc` with the closest doc names
+  instead of listing unrelated symbols. No new tools.
 
 ### Performance
 - **Doc parsing is about 2.5x faster.** Lines and words that can't hold
