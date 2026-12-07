@@ -340,6 +340,15 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   `tensorflow/lite/…/common`, and the middle that was cut was often the
   part that named the subsystem. Deeper folders still keep their first
   two levels and their last.
+- **`search` finds a name typed in lowercase with its words run
+  together.** `search getcwd` found nothing for `getCwd`, and
+  `websocket` nothing for `WebSocketTransport`, because the query is one
+  term and the name splits into two. A name's adjacent words now also
+  match joined, at word boundaries only, so `cat` still does not match
+  `location`. MCP `search_code` gets the same. Rankings of other
+  queries can shift slightly, mostly in the bottom places of the top
+  10, and the first `--scorer embedding` run re-embeds every symbol
+  once.
 
 ### Changed
 - **A clean `docs --stale` run says so.** It prints `dekko: no stale

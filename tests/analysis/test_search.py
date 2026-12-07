@@ -7,7 +7,7 @@ import pytest
 
 from dekko import repo_ops
 from dekko.integrations import cli
-from dekko.analysis import search
+from dekko.analysis import relevance, search
 from dekko.analysis.relevance import (
     BM25Scorer,
     Candidate,
@@ -1651,6 +1651,31 @@ def _names(root: Path, query_text: str) -> list[str]:
     index = mapfile.load_map(root)
     assert index is not None
     return [h.symbol.qualname for h in search.rank(index, query_text)]
+
+
+def test_a_run_together_query_finds_the_camel_case_name(
+    make_mapped_repo: RepoFactory,
+) -> None:
+    root = make_mapped_repo(TEXT_REPO)
+    assert _names(root, "textwidth")[0] == "textWidth"
+    assert "renderText" in _names(root, "rendertext")
+
+
+def test_a_run_together_query_matches_only_whole_words(
+    make_mapped_repo: RepoFactory,
+) -> None:
+    assert _names(make_mapped_repo(TEXT_REPO), "extwidth") == []
+
+
+def test_name_joins_are_adjacent_word_runs() -> None:
+    assert relevance.name_joins("getCwd") == ["getcwd"]
+    assert relevance.name_joins("WebSocketTransport") == [
+        "websocket",
+        "sockettransport",
+        "websockettransport",
+    ]
+    assert relevance.name_joins("read_file") == ["readfile"]
+    assert relevance.name_joins("render") == []
 
 
 def test_an_exact_name_outranks_busier_partial_matches(

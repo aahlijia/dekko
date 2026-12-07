@@ -994,6 +994,16 @@ def test_search_code_tool_zero_hits_is_not_error(
     assert "(no matches)" in result["content"][0]["text"]
 
 
+def test_search_code_tool_finds_a_run_together_name(
+    make_mapped_repo: RepoFactory,
+) -> None:
+    src = {"src/paths.py": "def get_cwd():\n    pass\n"}
+    ctx = _ctx(make_mapped_repo(src))
+    result = _call(ctx, "search_code", {"query": "getcwd"})
+    assert result["isError"] is False
+    assert "get_cwd" in result["content"][0]["text"]
+
+
 def test_search_code_tool_defaults_budget(
     monkeypatch: pytest.MonkeyPatch, make_mapped_repo: RepoFactory
 ) -> None:

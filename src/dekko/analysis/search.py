@@ -188,12 +188,17 @@ def _candidate_text(sym: Symbol) -> str:
     field weighting is approximated by term repetition at
     candidate-construction time rather than by widening the shared
     dataclass. Repeat counts (name x3, doc x2, signature x1) are a
-    starting guess, not derived from tuning data.
+    starting guess, not derived from tuning data. The name's run-together
+    word joins (:func:`relevance.name_joins`) go in once: enough for a
+    query like ``getcwd`` to match ``getCwd``, while adding as little
+    length as possible to the BM25 length normalization every other
+    query sees.
     """
+    joins = " ".join(relevance.name_joins(sym.name))
     name_part = f"{sym.name} {sym.qualname}"
     doc_part = sym.doc or ""
     sig_part = signature(sym)
-    return " ".join([name_part] * 3 + [doc_part] * 2 + [sig_part])
+    return " ".join([name_part] * 3 + [doc_part] * 2 + [sig_part, joins])
 
 
 # Attribute name for the per-``MapIndex``-instance candidate cache

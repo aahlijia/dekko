@@ -37,7 +37,7 @@ dekko query refs README.md#install   # the code a doc, or one of its sections, n
 dekko docs --stale                   # doc references that no longer point at code (exit 0/1)
 dekko docs --stale --kind missing    # ...only broken paths and links, as a CI gate
 dekko context run_map --budget 1500  # minimal context pack for an edit
-dekko search "retries failed http requests"  # free-text relevance search (a one-word query that is a symbol's name ranks it first)
+dekko search "retries failed http requests"  # free-text relevance search (a one-word query that is a symbol's name ranks it first; `getcwd` finds `getCwd`)
 dekko search "..." --scorer embedding        # optional; needs dekko[search]
 dekko search "..." --scorer both             # fuses lexical+embedding; needs dekko[search]
 dekko workset                        # one bundle for your current change
