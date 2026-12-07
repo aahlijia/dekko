@@ -396,6 +396,17 @@ def _is_paragraph_line(line: str) -> bool:
     )
 
 
+def _md_links(
+    line: str, outside: Callable[[re.Match[str]], bool]
+) -> list[re.Match[str]]:
+    """Markdown links on ``line``, the wrapped tail of one first."""
+    links = [m for m in _MD_LINK_RE.finditer(line) if outside(m)]
+    tail = _MD_LINK_TAIL_RE.match(line)
+    if tail and not any(m.start() < tail.end() for m in links):
+        links.insert(0, tail)
+    return links
+
+
 def _md_line_candidates(line: str, num: int) -> list[Candidate]:
     """Links, inline code and prose paths on one Markdown line."""
     if len(line) > _MAX_LINE:
@@ -412,16 +423,19 @@ def _md_line_candidates(line: str, num: int) -> list[Candidate]:
 
     # A wikilink to a code file or an attachment stays prose, so its
     # path reaches the code rules as it would without the brackets.
+    # Each pattern needs its literal marker, so most prose lines skip
+    # the regex passes outright.
     wikis = [
         m
-        for m in _WIKI_RE.finditer(line)
+        for m in (_WIKI_RE.finditer(line) if "[[" in line else ())
         if outside(m) and not doc_edges.names_a_file(_wiki_name(m.group(1)))
     ]
-    links = [m for m in _MD_LINK_RE.finditer(line) if outside(m)]
-    tail = _MD_LINK_TAIL_RE.match(line)
-    if tail and not any(m.start() < tail.end() for m in links):
-        links.insert(0, tail)
-    hrefs = [m for m in _HREF_RE.finditer(line) if outside(m)]
+    links = _md_links(line, outside) if "](" in line else []
+    hrefs = [
+        m
+        for m in (_HREF_RE.finditer(line) if "href=" in line else ())
+        if outside(m)
+    ]
     cands += [_wiki_candidate(m.group(1), num) for m in wikis]
     for m in links:
         if m.re is _MD_LINK_TAIL_RE:
@@ -436,9 +450,10 @@ def _md_line_candidates(line: str, num: int) -> list[Candidate]:
     rest = line
     for m in sorted([*wikis, *links], key=lambda m: m.start(), reverse=True):
         rest = rest[: m.start()] + " " + rest[m.end() :]
-    for m in _MD_SPAN_RE.finditer(rest):
-        cands += _span_candidates(m.group(2).strip(), num)
-    rest = _MD_SPAN_RE.sub(" ", rest)
+    if "`" in rest:
+        for m in _MD_SPAN_RE.finditer(rest):
+            cands += _span_candidates(m.group(2).strip(), num)
+        rest = _MD_SPAN_RE.sub(" ", rest)
     cands += _path_candidates(rest, num, "prose")
     return cands
 
@@ -591,7 +606,7 @@ def _fence_candidates(line: str, num: int, tag: str) -> list[Candidate]:
     """Paths from any code block; names only from code-language blocks."""
     if len(line) > _MAX_LINE:
         return []
-    text = _URL_RE.sub(" ", line)
+    text = _strip_urls(line)
     cands = _path_candidates(text, num, "fence")
     if tag and tag not in _NAME_TAGS:
         return cands
@@ -637,7 +652,7 @@ def _span_candidates(content: str, num: int) -> list[Candidate]:
         text = name.group(1)
         shape = "bare" if re.fullmatch(_IDENT, text) else "qualified"
         return [Candidate(num, text, "span", shape)]
-    text = _URL_RE.sub(" ", content)
+    text = _strip_urls(content)
     cands = _path_candidates(text, num, "span")
     cands += [
         Candidate(num, name, "span", "qualified")
@@ -702,13 +717,38 @@ def _wiki_candidate(inner: str, num: int) -> Candidate:
 
 def _path_candidates(text: str, num: int, kind: str) -> list[Candidate]:
     """Path-shaped tokens in free text."""
-    text = _URL_RE.sub(" ", text)
+    text = _strip_urls(text)
     return [
         Candidate(num, _with_lines(m), kind, "path")
         for word in _words(text)
+        if _may_hold_path(word)
         for m in _PATH_RE.finditer(word)
         if _looks_like_path(m.group(1))
     ]
+
+
+def _strip_urls(text: str) -> str:
+    """``text`` with URLs and e-mail addresses blanked out.
+
+    Each of ``_URL_RE``'s two forms needs ``://`` or ``@``, so text with
+    neither skips the substitution.
+    """
+    if "://" in text or "@" in text:
+        return _URL_RE.sub(" ", text)
+    return text
+
+
+def _may_hold_path(word: str) -> bool:
+    """Whether a path token could sit in ``word``.
+
+    ``_looks_like_path`` accepts a token only when it has a ``/`` or a
+    file name whose extension (always starting with ``.``) names a
+    language or doc type. The token ends in a word character, so that
+    ``.`` is never the word's last character. Most prose words have
+    neither and skip the path pattern. If ``_looks_like_path`` ever
+    accepts a name with neither (``Makefile``), widen this to match.
+    """
+    return "/" in word or "." in word[:-1]
 
 
 def _whole_path(content: str) -> str | None:

@@ -1318,3 +1318,20 @@ def test_two_go_packages_of_one_name_are_inferred(tmp_path: Path) -> None:
     assert _links(index) == {
         ("slug.Generate", "INFERRED", "pkg/slug/b.go::Generate")
     }
+
+
+# --- path prefilter -------------------------------------------------------
+
+
+def test_a_word_ending_in_a_period_is_still_scanned_for_a_path() -> None:
+    found = {
+        c.text for c in _cands("a.md", "Edit main.py. Then src/app. Done.\n")
+    }
+
+    assert found == {"main.py", "src/app"}
+
+
+def test_urls_and_addresses_are_still_dropped_before_the_path_scan() -> None:
+    text = "Mail ops@example.com or see https://x.io/a.py and lib/b.py\n"
+
+    assert {c.text for c in _cands("a.md", text)} == {"lib/b.py"}

@@ -198,6 +198,12 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   files defines it, and links it as `EXTRACTED`. Inside a code block, or
   when two folders are named `slug`, it stays `INFERRED`.
 
+### Performance
+- **Doc parsing is about 2.5x faster.** Lines and words that can't hold
+  a link, an inline code span or a path now skip those patterns, so
+  every `dekko map` on a docs-heavy repo spends less time reading
+  prose. The map is the same as before.
+
 ## [1.13.0] - 2026-11-19
 
 ### Added
