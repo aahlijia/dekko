@@ -148,6 +148,13 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   repo's one class with a `keys()` method or going ambiguous among
   every repo `normalize`. A receiver typed as an in-repo class still
   reaches its own method. Other languages are unchanged.
+- **A TS `private` method is not reached through another file's
+  local.** `request.reject(..)` on an untyped local in another file no
+  longer lands on the repo's one `private reject()`, which TypeScript
+  would reject; the call is external, or goes to another candidate.
+  Calls inside the class's own file, from test files, and through a
+  parameter keep their edges. TS `private` methods now carry
+  `visibility: "private"` in `map.json`.
 
 ### Changed
 - **Bare names in docs link only on evidence.** A name in inline code

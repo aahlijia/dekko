@@ -816,7 +816,8 @@ def _jvm_visibility(language: str, def_node: Node) -> str | None:
     gets ``None``. A record's header, standing for its implicit
     canonical constructor, has the record's own access (JLS 8.10.4).
     Kotlin: ``"private"`` when the declaration or any enclosing class
-    or object is ``private``.
+    or object is ``private``. TypeScript: ``"private"`` for a method
+    marked ``private`` (an ES ``#name`` is its own symbol name instead).
 
     Args:
         language: The file's language name.
@@ -833,7 +834,17 @@ def _jvm_visibility(language: str, def_node: Node) -> str | None:
         return access if access in ("private", "package") else None
     if language == "kotlin" and def_node.type in _KOTLIN_VISIBILITY_MEMBERS:
         return "private" if _kotlin_private_scope(def_node) else None
+    if language in ("typescript", "tsx") and _ts_private_method(def_node):
+        return "private"
     return None
+
+
+def _ts_private_method(def_node: Node) -> bool:
+    """Whether a TS method carries the ``private`` modifier."""
+    return def_node.type == "method_definition" and any(
+        c.type == "accessibility_modifier" and _text(c) == "private"
+        for c in def_node.children
+    )
 
 
 def _java_effective_access(def_node: Node) -> str | None:

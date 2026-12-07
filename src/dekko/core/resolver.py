@@ -4571,6 +4571,7 @@ def _pick_candidate_retried(
             _rust_call_excludes(call, picked, index)
             or _python_call_excludes(call, picked, file_imports)
             or jvm_unreachable(call.path, picked)
+            or _ts_private_unreachable(call, picked)
             or _java_call_excludes(call, picked)
         ):
             return picked
@@ -4947,6 +4948,25 @@ def _python_call_excludes(
         return False
 
     return head not in file_imports or candidate.path == call.path
+
+
+def _ts_private_unreachable(call: _Referable, candidate: Symbol) -> bool:
+    """Whether a TS ``private`` method is out of a call's reach.
+
+    TypeScript rejects a call to a ``private`` member from outside its
+    class, yet the sole-candidate rung handed ``request.reject(..)`` on
+    an untyped local to the repo's one ``private reject``. Only a call
+    from another non-test file through a local receiver is cut: a test
+    reaches privates through ``as any``, and a callback bag's property
+    (``ctx.publish``) is often wired to the private method it calls.
+    """
+    return (
+        candidate.visibility == "private"
+        and candidate.language in ("typescript", "tsx")
+        and getattr(call, "bound", None) == "local"
+        and call.path != candidate.path
+        and not is_test_path(call.path)
+    )
 
 
 def jvm_unreachable(site_path: str, candidate: Symbol) -> bool:
