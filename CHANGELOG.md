@@ -264,6 +264,14 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   and outside a class a method in the same file still counts. In a
   `.py` file `this` and `Self` are ordinary names, so `this.get()` no
   longer reaches the repo's one `get`.
+- **A call through a base type isn't settled by the caller's file.**
+  When a typed receiver reaches a method only through its type's
+  implementors, a pick of the implementor the caller's own file defines
+  (directly, or through the file's own header) is now an ambiguous row
+  among the implementors: `input->output_dtypes()` in a tensorflow
+  dataset kernel no longer lands on that kernel's own `Dataset`, since
+  `input` is usually another dataset. A test file keeps the pick, as a
+  test usually calls its own fake through the base.
 
 ### Changed
 - **A clean `docs --stale` run says so.** It prints `dekko: no stale

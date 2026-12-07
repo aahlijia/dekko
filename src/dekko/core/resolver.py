@@ -3172,18 +3172,22 @@ def _resolve_call(
     target = walked or _within_scope(
         scoped,
         _java_member_type(call, caller, ctx)
-        or _pick_candidate(
+        or _unless_tie_settled_by_file(
             call,
-            candidates,
-            same_file,
-            file_imports,
-            caller,
-            index,
-            repo_stems,
-            raw_imports,
-            noise_guard=not _walk_skips_noise_guard(
-                walk, call, unwalked, candidates
+            _pick_candidate(
+                call,
+                candidates,
+                same_file,
+                file_imports,
+                caller,
+                index,
+                repo_stems,
+                raw_imports,
+                noise_guard=not _walk_skips_noise_guard(
+                    walk, call, unwalked, candidates
+                ),
             ),
+            via_implementors,
         ),
     )
     if target is _NOISE or (
@@ -3218,6 +3222,32 @@ def _resolve_call(
         call, candidates, index, file_imports, repo_stems
     )
     _record_ambiguous(caller_id, call.name, disclosed, ambiguous)
+
+
+def _unless_tie_settled_by_file(
+    call: RawCall,
+    target: "Symbol | _Noise | None",
+    via_implementors: bool,
+) -> "Symbol | _Noise | None":
+    """The ladder's ``target``, or ``None`` (the ambiguous row) when it
+    settled a tie among implementors on the one in the caller's own
+    file.
+
+    A base-typed receiver says the object is some implementor; the
+    caller's file defining one of them says nothing about which (a
+    dataset kernel's ``input->output_dtypes()`` is usually another
+    dataset's). A test file keeps the pick: a test builds its own fake
+    implementor and calls it through the base.
+    """
+    if (
+        via_implementors
+        and isinstance(target, Symbol)
+        and target.path == call.path
+        and not is_test_path(call.path)
+    ):
+        return None
+
+    return target
 
 
 def _python_self_unrelated(
