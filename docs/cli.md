@@ -2029,9 +2029,13 @@ Every match has a tier:
 | `AMBIGUOUS` | 2 to 5 possible homes. dekko lists them and picks none. A name with more than 5 is dropped as noise. |
 
 `query docs` lists `EXTRACTED` sections first, then `INFERRED`, then
-`AMBIGUOUS`, with changelogs last. `query symbol` (and the MCP
+`AMBIGUOUS`, with changelogs last and docs under a hidden folder
+(`.github/`, `.agents/`) after the rest of their tier. Each row lists
+only the references at its own tier. `query symbol` (and the MCP
 `query_symbol` tool) adds a `docs:` line with the top three sections,
-and `context` and `workset` packs carry the top two. Those are the
+and `context` and `workset` packs carry the top two. Those lines skip
+`AMBIGUOUS` sections, which `query docs` still lists, and mark an
+`INFERRED` section with `(inferred)`. Those are the
 first rows a tight `--budget` drops.
 
 Editing a doc makes the map stale, the same as editing code, so the

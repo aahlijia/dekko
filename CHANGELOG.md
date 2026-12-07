@@ -83,6 +83,13 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   constructors no longer count as extra homes, so a Java class with
   several constructors links as one class. A bare `main` never links.
   On one line, a bare name now sorts after a path in the map.
+- **`docs:` lines show only what the map is sure of.** The `docs:` line
+  of `query symbol`, `context` and `workset` no longer lists a section
+  whose mention could mean several symbols (`query docs` still lists
+  it), and marks a section found by name alone with `(inferred)`. In
+  `query docs`, a row lists only the references at its own tier, and
+  docs under a hidden folder (`.github/`, `.agents/`) rank after the
+  other docs of their tier.
 
 ## [1.13.0] - 2026-11-19
 

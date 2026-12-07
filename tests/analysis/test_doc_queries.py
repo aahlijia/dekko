@@ -383,6 +383,65 @@ def test_symbol_card_caps_doc_sections(
     assert line.endswith("more")
 
 
+def test_symbol_card_skips_an_ambiguous_only_mention(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, out, _ = _run(
+        capsys,
+        "query",
+        "symbol",
+        "src/app/other.py:Settings.save",
+        "--root",
+        str(repo),
+    )
+
+    assert "docs:" not in out
+
+
+def test_symbol_card_marks_an_inferred_section(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, out, _ = _run(
+        capsys, "query", "symbol", "scan_tree", "--root", str(repo)
+    )
+
+    (line,) = [x for x in out.splitlines() if x.startswith("  docs:")]
+    assert "README.md:5 Layout," in line
+    assert "README.md:1 App (inferred)" in line
+
+
+def test_docs_rows_list_only_refs_of_their_tier(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repo / "docs" / "tiers.md").write_text(
+        "# Tiers\n\nSee `src/app/walker.py` and `walker.py`.\n"
+    )
+    assert cli.main(["map", str(repo), "--quiet"]) == 0
+
+    _, out, _ = _run(
+        capsys, "query", "docs", "src/app/walker.py", "--root", str(repo)
+    )
+
+    (row,) = [x for x in out.splitlines() if x.startswith("docs/tiers.md")]
+    assert row.endswith("[EXTRACTED]  src/app/walker.py")
+
+
+def test_docs_in_a_hidden_folder_rank_after_others(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = "# Notes\n\nSee `src/app/walker.py`.\n"
+    (repo / ".agents").mkdir()
+    (repo / ".agents" / "notes.md").write_text(text)
+    (repo / "docs" / "notes.md").write_text(text)
+    assert cli.main(["map", str(repo), "--quiet"]) == 0
+
+    _, out, _ = _run(
+        capsys, "query", "docs", "src/app/walker.py", "--root", str(repo)
+    )
+
+    assert out.index("docs/notes.md") < out.index(".agents/notes.md")
+
+
 def test_context_pack_lists_doc_sections(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

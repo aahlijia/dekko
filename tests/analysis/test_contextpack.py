@@ -642,3 +642,17 @@ def test_constructor_pack_names_the_class_holding_tied_callers(
     doc = json.loads(capsys.readouterr().out)
     assert doc["ambiguous_in"] == 1
     assert doc["overload_ties"]["class"] == "web/ErrorPage.java::ErrorPage"
+
+
+def test_an_inferred_doc_label_says_so(make_mapped_repo: RepoFactory) -> None:
+    root = make_mapped_repo(
+        {
+            "entry.py": "def run_chain() -> int:\n    return 1\n",
+            "README.md": "# Chain\n\nStart at `run_chain`.\n",
+        }
+    )
+    index, sym = _resolved(root, "run_chain")
+
+    pack = contextpack.build_pack(index, sym, hops=1)
+
+    assert pack.docs == ["README.md:1 Chain (inferred)"]

@@ -61,8 +61,10 @@ def is_changelog(path: str) -> bool:
 def sections_naming(index: MapIndex, targets: list[str]) -> list[SectionHit]:
     """Every section with a link to any of ``targets``, best first.
 
-    Ranked by changelog last, then tier, then fewer links in the section
-    (a focused section beats a catalog), then path and line.
+    Ranked by changelog last, then tier, then docs under a hidden
+    folder (``.agents/``, ``.github/``: notes for tools, not readers),
+    then fewer links in the section (a focused section beats a
+    catalog), then path and line.
     """
     by_section: dict[int, list[int]] = {}
     for target in targets:
@@ -75,6 +77,7 @@ def sections_naming(index: MapIndex, targets: list[str]) -> list[SectionHit]:
         key=lambda h: (
             is_changelog(h.section.path),
             _TIER_RANK[h.tier],
+            _in_hidden_folder(h.section.path),
             size.get((h.section.path, h.section.line), 0),
             h.section.path,
             h.section.line,
@@ -82,13 +85,20 @@ def sections_naming(index: MapIndex, targets: list[str]) -> list[SectionHit]:
     )
 
 
+def _in_hidden_folder(path: str) -> bool:
+    return any(part.startswith(".") for part in path.split("/")[:-1])
+
+
 def _hit(index: MapIndex, at: int, link_ids: list[int]) -> SectionHit:
     links = [index.doc_links[i] for i in sorted(set(link_ids))]
     best = min(links, key=lambda link: _TIER_RANK[link.tier])
+    # The row carries the best tier, so it lists only the references
+    # that earned it: a guess must not ride on a sure link.
+    refs = (link.text for link in links if link.tier == best.tier)
     return SectionHit(
         section=index.doc_sections[at],
         tier=best.tier,
-        refs=tuple(dict.fromkeys(link.text for link in links)),
+        refs=tuple(dict.fromkeys(refs)),
         candidates=len(best.candidates),
     )
 
@@ -107,18 +117,22 @@ def top_hits(
 ) -> tuple[list[SectionHit], int]:
     """The ``n`` best sections naming ``targets``, and how many there are.
 
+    For the short ``docs:`` lines, which show no candidate lists, so an
+    ambiguous mention stays out of them (``query docs`` lists it).
     Empty on a map that predates the doc index.
     """
     if not index.has_doc_index:
         return [], 0
-    hits = sections_naming(index, targets)
+    hits = [h for h in sections_naming(index, targets) if h.tier != AMBIGUOUS]
     return hits[:n], len(hits)
 
 
 def hit_label(hit: SectionHit) -> str:
-    """``path:line heading``, the compact form a ``docs:`` line lists."""
+    """``path:line heading``, the compact form a ``docs:`` line lists;
+    a name match the map only guessed says so."""
     s = hit.section
-    return f"{s.path}:{s.line} {s.heading}"
+    guess = " (inferred)" if hit.tier == INFERRED else ""
+    return f"{s.path}:{s.line} {s.heading}{guess}"
 
 
 def docs_line(hits: list[SectionHit], total: int) -> str:
