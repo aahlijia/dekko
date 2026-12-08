@@ -102,7 +102,9 @@ _Verdict = DocEdge | Broken | list[DocEdge | Broken]
 # Folders whose docs are test material (fixtures, test notes). Wider
 # test-path rules (``spec/``, ``testing/``) would also take spec and
 # test-plan folders, which are exactly the docs a reader wants.
-_TEST_DOC_DIRS = frozenset({"test", "tests", "__tests__"})
+_TEST_DOC_DIRS = frozenset(
+    {"test", "tests", "__tests__", "fixtures", "__fixtures__"}
+)
 
 
 def is_test_doc(path: str) -> bool:

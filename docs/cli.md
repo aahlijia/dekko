@@ -2343,9 +2343,10 @@ code references counts the doc's links to other docs.
 line that links onward; `trace A A` prints the one doc. When there is
 no path and one end explains it, the reply says so: `(A links to no
 other doc)` or `(no doc links to B)`. An end written as a doc path
-that isn't indexed exits 3 with the closest doc names. A broken link from a doc in a `test/`,
-`tests/` or `__tests__/` folder is never reported, since test fixtures
-break links on purpose. Spec and test-plan folders (`specs/`,
+that isn't indexed exits 3 with the closest doc names. A broken link or a missing name
+from a doc in a `test/`, `tests/`, `__tests__/`, `fixtures/` or
+`__fixtures__/` folder is never reported, since test fixtures break
+them on purpose. Spec and test-plan folders (`specs/`,
 `docs/testing/`) are ordinary docs. Docs in test folders also stay
 out of doc communities unless you pass `--tests`.
 

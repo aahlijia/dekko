@@ -114,6 +114,14 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
 - **`docs --stale --kind` takes `heading`, `anchor` and `member`**,
   the words its rows print, for `no-heading` and `no-member` (zed
   `--kind heading`: usage error -> 8 rows).
+- **Docs under `fixtures/` and `__fixtures__/` are test docs, and no
+  test doc reports stale references.** Only a broken link from one doc
+  to another was skipped in a test folder; a link to a missing file, a
+  missing code name or a past-end line still failed `docs --stale`.
+  Now a doc in `test/`, `tests/`, `__tests__/`, `fixtures/` or
+  `__fixtures__/` records none, and fixture docs leave doc communities
+  unless `--tests` is passed (zed: 38 -> 36 rows; no change on seven
+  other repos). Maps refresh on the next `map`.
 
 ## [1.14.0] - 2026-12-08
 

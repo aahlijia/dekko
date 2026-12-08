@@ -281,7 +281,7 @@ def test_stale_all_includes_changelogs(
 def test_stale_skips_release_note_folders(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    notes = tmp_path / "tests" / "Release notes"
+    notes = tmp_path / "help" / "Release notes"
     notes.mkdir(parents=True)
     (notes / "v1.md").write_text("# v1\n\nSee [old](./gone.md).\n")
     assert cli.main(["map", str(tmp_path), "--quiet"]) == 0
@@ -295,7 +295,7 @@ def test_stale_skips_release_note_folders(
         capsys, "docs", "--stale", "--all", "--root", str(tmp_path)
     )
     assert code == 1
-    assert "tests/Release notes/v1.md" in out
+    assert "help/Release notes/v1.md" in out
 
 
 @pytest.mark.parametrize(
