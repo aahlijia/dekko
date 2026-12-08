@@ -247,7 +247,12 @@ class LanguageSpec:
 # a call site) -- mirrors _JS_REFERENCE_BASE's identical shape for
 # JS/TS (`check_success=valid_ndk_path` is a call *keyword
 # argument*, not a call). Verified against the pinned
-# tree-sitter-python grammar.
+# tree-sitter-python grammar. A capitalized object of an attribute is
+# a read of that name too: a class used only through its class
+# attributes (``Status.passed``) or a constant read as ``CONFIG.key``
+# is not dead. Lowercase objects stay out: they are mostly modules
+# (``from pkg import train`` then ``train.FLAGS``), and a module is no
+# symbol, so the name would land on any same-named function.
 _PY_REFERENCE_QUERY = """
 (keyword_argument value: (identifier) @ref)
 (argument_list (identifier) @ref)
@@ -257,7 +262,9 @@ _PY_REFERENCE_QUERY = """
 (set (identifier) @ref)
 (assignment right: (identifier) @ref)
 (default_parameter value: (identifier) @ref)
+(typed_default_parameter value: (identifier) @ref)
 (return_statement (identifier) @ref)
+(attribute object: (identifier) @ref (#match? @ref "^[A-Z]"))
 """
 
 # Where Python binds a local name (see
@@ -761,8 +768,13 @@ _JS_FUNCTION_BOUNDARIES = (
 # node types split. ``array`` vs. ``array_pattern`` already has this
 # same split for the same reason (the existing
 # ``(array (identifier) @ref)`` line is already parent-scoped).
+# A default value (``size = DEFAULT``, ``{ size = DEFAULT }``) reads
+# the name it defaults to; TS spells a parameter default as
+# ``required_parameter value:`` (see ``_TS_TYPE_REFERENCE_EXTRA``).
 _JS_REFERENCE_BASE = """
 (pair value: (identifier) @ref)
+(assignment_pattern right: (identifier) @ref)
+(object_assignment_pattern right: (identifier) @ref)
 (object (shorthand_property_identifier) @ref)
 (array (identifier) @ref)
 (arguments (identifier) @ref)
@@ -832,6 +844,7 @@ _TS_TYPE_REFERENCE_EXTRA = """
 (non_null_expression (identifier) @ref)
 (as_expression (identifier) @ref)
 (satisfies_expression (identifier) @ref)
+(required_parameter value: (identifier) @ref)
 """
 
 # JSX attribute/expression values (``<Button onClick={handleClick}

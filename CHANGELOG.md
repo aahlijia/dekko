@@ -41,6 +41,15 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   spring-boot 241 -> 235, with no row joining. Only mentions that name
   a repo type are written to `map.json` (about +4.5% on the two large
   TS repos).
+- **`unused` sees class-attribute reads and default values.** A Python
+  class used only through its attributes (`Status.passed`,
+  `CONFIG.key`) and a name used only as a default value (Python
+  `n: int = LIMIT`, TS `backoff = DEFAULT_BACKOFF`, JS/TS
+  `{ size = DEFAULT }`) were listed as unused. Only a capitalized
+  attribute object counts, since a lowercase one is usually an
+  imported module (`train.FLAGS`) and would land on a same-named
+  function. `unused --kinds all` drops 16 rows on claude-code, 12 on
+  cline and 18 on tensorflow, with no row joining.
 
 ## [1.14.0] - 2026-12-08
 

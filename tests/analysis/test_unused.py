@@ -1901,3 +1901,78 @@ def test_a_type_used_only_as_a_field_type_is_used(
     cli.main(["unused", "--root", str(root), "--kinds", "types", "--json"])
     flagged = {r["id"] for r in json.loads(capsys.readouterr().out)["results"]}
     assert flagged == {"main.rs::Holder", "main.rs::Node"}
+
+
+PY_CLASS_ATTRIBUTES = {
+    "status.py": (
+        "class Status:\n"
+        "    passed = 1\n"
+        "\n"
+        "class Other:\n"
+        "    x = 2\n"
+        "\n"
+        "class DeadPy:\n"
+        "    y = 3\n"
+        "\n"
+        "LIMIT = 4\n"
+        "\n"
+        "def train():\n"
+        "    return 1\n"
+    ),
+    "pkg/__init__.py": "",
+    "pkg/train.py": "FLAGS = None\n",
+    "main.py": (
+        "from status import LIMIT, Status, Other\n"
+        "from pkg import train\n"
+        "\n"
+        "def run(v=Other.x, n: int = LIMIT):\n"
+        "    train.FLAGS = 1\n"
+        "    return Status.passed\n"
+        "\n"
+        "if __name__ == '__main__':\n"
+        "    run()\n"
+    ),
+}
+
+
+def test_python_class_read_through_its_attributes_is_used(
+    make_mapped_repo: RepoFactory, capsys: pytest.CaptureFixture
+) -> None:
+    root = make_mapped_repo(PY_CLASS_ATTRIBUTES)
+    cli.main(["unused", "--root", str(root), "--kinds", "all", "--json"])
+    flagged = {r["id"] for r in json.loads(capsys.readouterr().out)["results"]}
+    assert "status.py::Status" not in flagged
+    assert "status.py::Other" not in flagged
+    assert "status.py::LIMIT" not in flagged
+    assert "status.py::DeadPy" in flagged
+    # ``train.FLAGS`` reads the imported module, not the function.
+    assert "status.py::train" in flagged
+
+
+def test_default_values_are_references(
+    make_mapped_repo: RepoFactory, capsys: pytest.CaptureFixture
+) -> None:
+    root = make_mapped_repo(
+        {
+            "a.ts": (
+                "const DEFAULT_BACKOFF = 1;\n"
+                "const DEFAULT_VISIBLE = 2;\n"
+                "const DEFAULT_B = 3;\n"
+                "const DEAD_TS = 4;\n"
+                "function run(backoff = DEFAULT_BACKOFF) { return backoff }\n"
+                "function show({ n = DEFAULT_VISIBLE, a: b = DEFAULT_B }) {\n"
+                "  return n + b;\n"
+                "}\n"
+                "run();\n"
+                "show({});\n"
+            ),
+            "b.js": (
+                "const DEFAULT_SIZE = 1;\n"
+                "function grow(size = DEFAULT_SIZE) { return size }\n"
+                "grow();\n"
+            ),
+        }
+    )
+    cli.main(["unused", "--root", str(root), "--kinds", "all", "--json"])
+    flagged = {r["id"] for r in json.loads(capsys.readouterr().out)["results"]}
+    assert flagged == {"a.ts::DEAD_TS"}
