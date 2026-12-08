@@ -19,6 +19,9 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
 - **dekko's own `.dekko/` pages are never counted as skipped files.**
   Without git, an oversized `MAP.md` page showed up as `skipped: too
   large` and in the coverage note under every read.
+- **`diff`, `affected` and `workset` say how long a slow stale-map
+  regen took**, as the read commands already did (`note: the stale map
+  took N s to regenerate`).
 
 ## [1.14.0] - 2026-12-08
 

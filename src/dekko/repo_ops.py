@@ -1296,7 +1296,7 @@ def load_or_regen(
     start = time.perf_counter()
     regenerated, code = _locked_regen(root)
     if regenerated is not None and mapped is not None:
-        _note_regen_time(time.perf_counter() - start)
+        note_regen_time(time.perf_counter() - start)
     if regenerated is None and fresh is not None and fresh.process_outdated:
         # An outdated long-lived process whose delegated regen failed
         # (broken install, timeout). It must not fall back to
@@ -1392,7 +1392,7 @@ def _note_regen(root: Path, count: int | None) -> None:
 _REGEN_TIME_NOTE_SECONDS = 2.0
 
 
-def _note_regen_time(seconds: float) -> None:
+def note_regen_time(seconds: float) -> None:
     """Say how long a stale-map regen held up this read, when it's long."""
     if seconds < _REGEN_TIME_NOTE_SECONDS:
         return

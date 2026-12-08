@@ -101,7 +101,8 @@ current. On a large repo (5,000+ mapped files) both waits print a
 other read command does. A missing map is always announced, since the
 first build is a cold one. On any repo, a read command whose regen took
 longer than about 2 s says how long once it's done (`note: the stale
-map took 3.4 s to regenerate`).
+map took 3.4 s to regenerate`); so do `diff`, `affected` and `workset`
+when they write their re-map as the map.
 
 `diff`/`affected` compare at symbol-body-hash granularity, not a whole-file
 diff: an edit outside every symbol's body span (a trailing comment after the

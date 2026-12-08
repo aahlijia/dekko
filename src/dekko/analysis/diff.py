@@ -639,6 +639,7 @@ def snapshot_pair(
     # Hashed before the new side reads a byte: see _NewSideMemo. A
     # written re-map needs no memo: the next call finds the map fresh.
     changes = None if on_remap else _memo_changes(root, current)
+    start = time.perf_counter()
     new = snapshot_new_side(
         root,
         subpath,
@@ -651,6 +652,9 @@ def snapshot_pair(
         fresh=current.fresh,
         on_remap=on_remap,
     )
+    if on_remap is not None and not current.fresh:
+        repo_ops.note_regen_time(time.perf_counter() - start)
+
     if changes is not None:
         _remember_new_side(root, changes, new)
     return old, new

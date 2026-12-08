@@ -151,6 +151,21 @@ def test_no_regen_leaves_the_map_untouched(
     assert (path.read_bytes(), path.stat().st_mtime_ns) == before
 
 
+def test_a_slow_written_regen_is_reported(
+    stale_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    monkeypatch.setattr(repo_ops, "_REGEN_TIME_NOTE_SECONDS", 0.0)
+
+    diff.run(stale_root, None, False, 10, no_regen=True)
+    assert "to regenerate" not in capsys.readouterr().err
+    diff.run(stale_root, None, False, 10)
+    assert "note: the stale map took" in capsys.readouterr().err
+    diff.run(stale_root, None, False, 10)
+    assert "to regenerate" not in capsys.readouterr().err
+
+
 def test_cli_no_regen_reaches_the_command(
     stale_root: Path, capsys: pytest.CaptureFixture
 ) -> None:
