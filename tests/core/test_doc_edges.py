@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from dekko.analysis.docs import why_text
+from dekko.core.doc_edges import slug
 from dekko.core.docs import (
     Candidate,
     DocIndex,
@@ -964,3 +965,8 @@ def test_a_link_reaches_a_blockquoted_heading(tmp_path: Path) -> None:
 
     assert _edges(index) == {("n.md", "b.md", "Q", "EXTRACTED")}
     assert not index.dangling
+
+
+def test_a_code_span_keeps_its_angle_brackets_in_the_slug() -> None:
+    assert slug("Shared Access to `Mutex<T>`") == "shared-access-to-mutext"
+    assert slug("Using <em>Box</em> `<T>`") == "using-box-t"

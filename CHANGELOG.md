@@ -97,6 +97,13 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   after an emoji (`#quick-start` finds `🚀 Quick Start`), and a bare
   heading's text given to `query docs` names the `doc#heading` to ask
   for.
+- **A heading with a generic in a code span keeps it in its anchor.**
+  HTML tags were stripped before code spans were known, so
+  ``Shared Access to `Mutex<T>` `` slugged to `...-mutex` and a link to
+  `#shared-access-to-mutext`, as GitHub and mdBook spell it, was `no
+  such heading`. Tags now drop out only outside code spans (rust-book:
+  18 heading anchors change, `docs --stale` 4 -> 3 rows; zed 9, cline
+  2, none on five other repos). Maps refresh on the next `map`.
 
 ## [1.14.0] - 2026-12-08
 
