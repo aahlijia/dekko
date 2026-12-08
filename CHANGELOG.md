@@ -55,6 +55,14 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   `query callers` and leaves `unused` (tensorflow: 3 rows). A handler
   that is a command string (`trap 'rm -f "$tmp"' TERM`) is not parsed.
   Cached bash files re-extract on the next `map`.
+- **`diff`, `workset` and `affected` say what changed when no symbol
+  did.** A doc edit read as `no symbol changes` or `0 files, 0 symbols`;
+  the first line now ends ``; 1 doc changed: en/Home.md (`dekko docs
+  --stale en/Home.md`)``. A comment-only code edit ends `; 1 file
+  changed, no symbol in it changed (comments, whitespace, or top-level
+  code)` on all three (`affected` used to say `(1 file(s) changed, ...)`).
+  The `--json` forms gain `changed_files` and `changed_docs` (`workset`
+  under `seed`). Output for a change that touches symbols is unchanged.
 
 ### Performance
 - **The first stale `diff`, `affected` or `workset` after an edit no

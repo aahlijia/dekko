@@ -108,10 +108,16 @@ when they write their re-map as the map.
 diff: an edit outside every symbol's body span (a trailing comment after the
 last function's closing brace, a blank line, a module-level comment) doesn't
 change any symbol's hash, so it won't show up as a changed symbol or trigger
-an impacted-test report. This is deliberate — comment/whitespace noise
-shouldn't spuriously flag every test in a file as impacted — but it's worth
-knowing before assuming a "no changes detected" result means the file itself
-is byte-identical to the compared rev.
+an impacted-test report. This is deliberate: comment and whitespace noise
+shouldn't flag every test in a file as impacted. When files changed but no
+symbol did, `diff`, `workset` and `affected` add that to their first line
+(`; 1 file changed, no symbol in it changed (comments, whitespace, or
+top-level code)`). A doc edit is named the same way, with the command that
+checks its links: ``; 1 doc changed: en/Home.md (`dekko docs --stale
+en/Home.md`)``. Past three docs the list ends `+N more` and the command checks
+every doc. Their `--json` carries `changed_files` (code files) and
+`changed_docs` (doc paths), `workset`'s under `seed`; a change that touches
+symbols keeps its usual first line and lists its docs in the JSON only.
 
 `diff`, `affected` and `workset` compare against git history, so they need
 a git work tree that tracks the mapped folder. Outside one, or in a folder

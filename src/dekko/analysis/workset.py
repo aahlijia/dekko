@@ -98,6 +98,10 @@ class Seed:
             counted in the manifest, never mixed into ``impacts``.
         blast_radius: ``--type-impact``'s widened-set breakdown
             (symbol mode only), or ``None`` when the flag wasn't used.
+        changed: Rev mode only: ``diff.changed_paths``'s code files and
+            docs, or ``None`` when unknown.
+        note: Rev mode only: what changed when no symbol did (see
+            ``diff.unchanged_note``), else ``None``.
     """
 
     mode: str
@@ -109,6 +113,8 @@ class Seed:
     impacts: list[affected.TestImpact] = field(default_factory=list)
     possible: list[affected.PossibleImpact] = field(default_factory=list)
     blast_radius: BlastRadius | None = None
+    changed: tuple[list[str], list[str]] | None = None
+    note: str | None = None
 
 
 @dataclass
@@ -241,7 +247,13 @@ def seed_from_rev(
     impacts, result, new, target_rev, _prov = outcome
     touched = [d.symbol for d in result.added + result.changed]
     label = f"changed vs {target_rev[:12]}"
-    return _make_seed(
+    changed = diff.changed_paths(root, target_rev)
+    note = (
+        diff.unchanged_note(len(changed[0]), changed[1])
+        if changed is not None and result.empty()
+        else None
+    )
+    seed = _make_seed(
         "rev",
         label,
         target_rev,
@@ -251,6 +263,7 @@ def seed_from_rev(
         index,
         possible=affected.possible_from_diff(result, new, impacts),
     )
+    return replace(seed, changed=changed, note=note)
 
 
 def seed_from_symbol(
@@ -359,6 +372,7 @@ def _manifest(ws: Workset, root: Path, budget: int | None) -> list[str]:
         f"workset: {seed.label} — {len(ws.outlines)} files, "
         f"{len(seed.touched)} symbols, "
         f"{len(seed.impacts)} impacted tests"
+        + (f"; {seed.note}" if seed.note else "")
     ]
     if seed.blast_radius is not None:
         lines.append(_blast_radius_line(seed.blast_radius))
@@ -583,6 +597,9 @@ def _render_json(ws: Workset, budget: int | None, root: Path) -> int:
         }
         if br.note:
             seed_doc["blast_radius_note"] = br.note
+    if seed.changed is not None:
+        seed_doc["changed_files"] = len(seed.changed[0])
+        seed_doc["changed_docs"] = seed.changed[1]
     doc = {
         "seed": seed_doc,
         # `tests` is the budget-fitted subset (this used to be

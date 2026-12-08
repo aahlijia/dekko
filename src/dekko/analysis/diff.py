@@ -17,6 +17,7 @@ import hashlib
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -1153,25 +1154,35 @@ def _maybe_warn_sequential(jobs: int, candidates: list[str] | None) -> None:
     print(message, file=sys.stderr)
 
 
-def changed_source_paths(root: Path, rev: str) -> list[str] | None:
-    """Mappable files that differ between ``rev`` and the working tree.
+def changed_paths(root: Path, rev: str) -> tuple[list[str], list[str]] | None:
+    """Code files and docs that differ between ``rev`` and the working tree.
 
     Tracked changes (staged or not) plus untracked files git doesn't
-    ignore, kept to the files a grammar maps. ``affected`` uses the
-    count to tell "nothing changed" from "a file changed but none of
-    its symbols did" (a comment, whitespace, top-level code).
+    ignore, outside dekko's own dir (its ``MAP.md`` is not a doc). The
+    code list keeps the files a grammar maps; the doc list the
+    Markdown/RST files. Used to tell "nothing changed" from "a file
+    changed but none of its symbols did" (a comment, whitespace,
+    top-level code, or a doc).
 
     Args:
         root: Repository root.
         rev: The old side's rev.
 
     Returns:
-        Repo-relative paths, or ``None`` when git can't answer.
+        ``(code, docs)`` as sorted repo-relative paths, or ``None`` when
+        git can't answer.
     """
     paths: set[str] = set()
     for args in (
-        ["diff", "--name-only", "-z", rev, "--"],
-        ["ls-files", "--others", "--exclude-standard", "-z"],
+        ["diff", "--name-only", "-z", rev, "--", ":(exclude).dekko"],
+        [
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            ":(exclude).dekko",
+        ],
     ):
         try:
             proc = subprocess.run(
@@ -1186,12 +1197,45 @@ def changed_source_paths(root: Path, rev: str) -> list[str] | None:
         text = proc.stdout.decode("utf-8", errors="replace")
         paths.update(p for p in text.split("\0") if p)
 
-    return sorted(
+    code = sorted(
         p
         for p in paths
         if languages.spec_for_path(p) is not None
         or languages.tier2_grammar_for_path(p) is not None
     )
+    docs = sorted(
+        p for p in paths if p.lower().endswith(walker.DOC_EXTENSIONS)
+    )
+    return code, docs
+
+
+_NOTE_DOCS_SHOWN = 3
+
+
+def unchanged_note(files: int, docs: list[str]) -> str | None:
+    """What changed when no symbol did, or ``None`` when nothing did.
+
+    ``files`` counts changed code files; ``docs`` lists changed docs,
+    each named with the ``docs --stale`` call that checks its links.
+    """
+    parts = []
+    if files:
+        noun, pronoun = ("file", "it") if files == 1 else ("files", "them")
+        parts.append(
+            f"{files} {noun} changed, no symbol in {pronoun} changed "
+            "(comments, whitespace, or top-level code)"
+        )
+    if docs:
+        shown = docs[:_NOTE_DOCS_SHOWN]
+        names = ", ".join(shown)
+        if len(docs) > len(shown):
+            names += f", +{len(docs) - len(shown)} more"
+        # Past the cap, check every doc rather than an arbitrary few.
+        targets = shown if len(docs) == len(shown) else []
+        command = " ".join(["dekko docs --stale", *map(shlex.quote, targets)])
+        noun = "doc" if len(docs) == 1 else "docs"
+        parts.append(f"{len(docs)} {noun} changed: {names} (`{command}`)")
+    return "; ".join(parts) or None
 
 
 def tracked_at_rev(root: Path, rev: str) -> list[str] | None:
@@ -1424,7 +1468,11 @@ def _ordered_deltas(result: DiffResult) -> list[tuple[str, SymbolDelta]]:
     ]
 
 
-def _render_json(result: DiffResult, budget: int | None) -> None:
+def _render_json(
+    result: DiffResult,
+    budget: int | None,
+    changed: tuple[list[str], list[str]] | None = None,
+) -> None:
     """``render``'s JSON form, with the budget applied across all three
     lists in ``_ordered_deltas`` order."""
     ordered = _ordered_deltas(result)
@@ -1435,6 +1483,8 @@ def _render_json(result: DiffResult, budget: int | None) -> None:
     for (marker, _), entry in zip(ordered[: len(kept)], entries):
         doc[key[marker]].append(entry)
     doc["meta"] = meter.as_dict()
+    if changed is not None:
+        doc["changed_files"], doc["changed_docs"] = len(changed[0]), changed[1]
     print(json.dumps(doc, indent=2))
 
 
@@ -1443,6 +1493,7 @@ def render(
     as_json: bool,
     limit: int,
     budget: int | None = DEFAULT_BUDGET,
+    changed: tuple[list[str], list[str]] | None = None,
 ) -> None:
     """Emit a diff result as text or JSON.
 
@@ -1453,13 +1504,21 @@ def render(
         budget: Approximate token budget for the symbol rows; ``0`` or
             ``None`` for no cap. A diff across hundreds of commits
             printed megabytes before there was one.
+        changed: ``changed_paths``'s code files and docs, when known,
+            so a result with no symbol change can say what did change.
     """
     if as_json:
-        _render_json(result, budget)
+        _render_json(result, budget, changed)
         return
 
     if result.empty():
-        print(f"dekko: no symbol changes vs {result.rev[:12]}")
+        line = f"dekko: no symbol changes vs {result.rev[:12]}"
+        note = (
+            unchanged_note(len(changed[0]), changed[1])
+            if changed is not None
+            else None
+        )
+        print(f"{line}; {note}" if note else line)
         return
 
     header = (
@@ -1516,5 +1575,5 @@ def run(
 
     old, new = pair
     result = compare(target_rev, old, new)
-    render(result, as_json, limit, budget)
+    render(result, as_json, limit, budget, changed_paths(root, target_rev))
     return EXIT_SAME if result.empty() else EXIT_DIFFERENT

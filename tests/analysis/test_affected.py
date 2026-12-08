@@ -1113,7 +1113,7 @@ def test_a_comment_only_edit_says_a_file_changed(
     assert cli.main(["affected", "--root", str(root)]) == 0
     out = capsys.readouterr().out
     assert "no impacted tests vs " in out
-    assert "(1 file(s) changed, no symbol in them changed" in out
+    assert "; 1 file changed, no symbol in it changed" in out
 
 
 def test_a_clean_tree_mentions_no_change(
@@ -1134,3 +1134,57 @@ def test_affected_json_counts_changed_files_and_symbols(
     doc = json.loads(capsys.readouterr().out)
     assert doc["changed_files"] == 1
     assert doc["changed_symbols"] == 0
+
+
+@pytest.mark.parametrize("command", ["diff", "workset", "affected"])
+def test_a_doc_only_edit_names_the_doc_and_its_stale_check(
+    tmp_path: Path, capsys: pytest.CaptureFixture, command: str
+) -> None:
+    root = _repo(tmp_path, {**BASE, "docs/Read me.md": "# Title\n"})
+    (root / "docs/Read me.md").write_text("# Title\n\nmore\n")
+    cli.main([command, "--root", str(root)])
+    out = capsys.readouterr().out
+    assert (
+        "1 doc changed: docs/Read me.md "
+        "(`dekko docs --stale 'docs/Read me.md'`)" in out
+    )
+
+
+@pytest.mark.parametrize("command", ["diff", "workset"])
+def test_diff_and_workset_say_a_comment_only_edit_changed_a_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture, command: str
+) -> None:
+    root = _repo(tmp_path, BASE)
+    app = root / "src/app.py"
+    app.write_text(app.read_text() + "# a note\n")
+    cli.main([command, "--root", str(root)])
+    assert "1 file changed, no symbol in it changed" in capsys.readouterr().out
+
+
+def test_a_code_change_keeps_its_headline_and_lists_docs_in_json(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    root = _repo(tmp_path, {**BASE, "README.md": "# Title\n"})
+    _change_core(root)
+    (root / "README.md").write_text("# Title\n\nmore\n")
+    assert cli.main(["diff", "--root", str(root)]) == 1
+    out = capsys.readouterr().out
+    assert out.startswith("dekko: 1 changed, 0 added, 0 removed vs ")
+    assert "doc changed" not in out
+    cli.main(["diff", "--root", str(root), "--json"])
+    doc = json.loads(capsys.readouterr().out)
+    assert (doc["changed_files"], doc["changed_docs"]) == (1, ["README.md"])
+    cli.main(["workset", "--root", str(root), "--json"])
+    seed = json.loads(capsys.readouterr().out)["seed"]
+    assert seed["changed_docs"] == ["README.md"]
+
+
+def test_the_note_caps_the_doc_list_and_checks_every_doc() -> None:
+    docs = [f"d{i}.md" for i in range(5)]
+    note = diff.unchanged_note(2, docs)
+    assert note == (
+        "2 files changed, no symbol in them changed (comments, whitespace,"
+        " or top-level code); 5 docs changed: d0.md, d1.md, d2.md, +2 more"
+        " (`dekko docs --stale`)"
+    )
+    assert diff.unchanged_note(0, []) is None
