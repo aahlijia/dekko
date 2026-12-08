@@ -163,6 +163,18 @@ class IncrementalCache:
             return None
         return entry.get("file", {}).get("symbols", [])
 
+    def old_refs(self, rel: str) -> list[dict] | None:
+        """Previously cached raw value-reference dicts for ``rel``, if
+        any.
+
+        ``None`` when this file had no prior cache entry at all, like
+        ``old_symbols``.
+        """
+        entry = self._old.get(rel)
+        if entry is None:
+            return None
+        return entry.get("file", {}).get("refs", [])
+
     def old_cpp_using(self, rel: str) -> list[str] | None:
         """Previously cached ``FileMap.cpp_using`` for ``rel``, if any.
 

@@ -57,6 +57,7 @@ from dekko.core.resolver import (
     alias_original_name,
     cargo_fingerprint,
     cpp_scope_names,
+    js_file_value_ref_names,
     name_delta,
     reexport_closure,
     reexport_delta_names,
@@ -704,6 +705,11 @@ def _name_delta_dirty(
         if passed_on is None:
             return None
         changed |= passed_on
+        # A JS/TS name gained or lost as a value decides whether a call
+        # on a local elsewhere can reach the plain function of that name.
+        changed |= js_file_value_ref_names(
+            fm.path, fm.language, cache.old_refs(fm.path) or []
+        ) ^ js_file_value_ref_names(fm.path, fm.language, fm.refs)
         # Whole-file compare first: cheaper than the grouped analysis
         # below, and this is the dominant agent-loop edit (a body edit,
         # a new call, a literal fix -- none of which touch any symbol's

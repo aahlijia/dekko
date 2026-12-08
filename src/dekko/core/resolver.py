@@ -3114,10 +3114,14 @@ def _resolve_call(
     caller = symbols_by_id.get(call.caller_id or "")
     ctx = _WalkCtx(index, by_name_path, imports_by_file or {}, repo_stems)
     walk = _call_walk(call, caller, ctx)
-    if _settled_before_lookup(
-        call, caller_id, walk, ctx, file_imports, edges, external
-    ) or _settled_by_scope(
-        call, caller_id, by_name_path, index, edges, ambiguous
+    if (
+        _settled_before_lookup(
+            call, caller_id, walk, ctx, file_imports, edges, external
+        )
+        or _settled_by_scope(
+            call, caller_id, by_name_path, index, edges, ambiguous
+        )
+        or _settled_by_reach(call, caller, file_imports, index, external)
     ):
         return
 
@@ -3477,6 +3481,56 @@ def _bare_js_reachable(call: RawCall, symbols: list[Symbol]) -> list[Symbol]:
         return symbols
 
     return [s for s in symbols if s.kind != "method"]
+
+
+def _settled_by_reach(
+    call: RawCall,
+    caller: Symbol | None,
+    file_imports: dict[str, Import],
+    index: dict[str, list[Symbol]],
+    external: dict[tuple[str, str], set[int]],
+) -> bool:
+    """Record a JS/TS member call none of whose candidates it can reach
+    as external (``_js_member_reaches_none``); returns whether it was
+    one. Its name bound by an import elsewhere in the file says nothing
+    about what the receiver holds, so the alias rung never sees it."""
+    if not _js_member_reaches_none(call, caller, file_imports, index):
+        return False
+    caller_id = call.caller_id or f"{call.path}{MODULE_CALLER_SUFFIX}"
+    external.setdefault((caller_id, call.text), set()).add(call.line)
+
+    return True
+
+
+def _js_member_reaches_none(
+    call: RawCall,
+    caller: Symbol | None,
+    file_imports: dict[str, Import],
+    index: dict[str, list[Symbol]],
+) -> bool:
+    """Whether a JS/TS call on a local or a parameter (``x.f()``) has
+    only plain functions it can't reach as candidates.
+
+    ``entry.isDirectory()`` on a loop variable names a property of
+    ``entry``. A function declared on its own becomes some object's
+    property only through its module (``import * as fs``, ``require``,
+    ``import()``: the receiver's head is then an import binding) or by
+    being handed on as a value (``{ isDirectory }``, ``obj.f = f``,
+    ``g(f)``), which ``_JS_UNWIRED_KEY`` already rules out. With
+    neither, the call is external. A callback's parameter (``.then(m =>
+    m.f())`` on an ``import()``) may hold a module, so only the caller's
+    own parameters count, and so may a property
+    (``context.modeApi.f()``), so the receiver is one name.
+    """
+    head = (call.receiver or "").rstrip("!")
+    return bool(
+        call.bound in ("param", "local")
+        and _site_language(call.path) in _JS_FAMILY
+        and _JS_UNWIRED_KEY + call.name in index
+        and _WALK_PLAIN_NAME.match(head)
+        and head not in file_imports
+        and (call.bound == "local" or _walk_param(caller, head) is not None)
+    )
 
 
 def _ambiguous_candidates(
@@ -12730,6 +12784,11 @@ _RUST_DOT_KEY = "::rust-dot::"
 # HiLoWord for LPARAM``): the ones that can bring ``name`` to a value of
 # an outside type (``_walk_rust_param``).
 _RUST_TRAIT_REACH_KEY = "::rust-trait-reach::"
+# Reserved ``index`` namespace: ``_JS_UNWIRED_KEY + name`` holds the
+# JS/TS symbols called ``name`` when every one is a plain top-level
+# function and no non-test JS/TS file uses ``name`` as a value, so no
+# object can have it as a property (``_js_member_reaches_none``).
+_JS_UNWIRED_KEY = "::js-unwired::"
 # Reserved ``index`` namespaces holding stand-ins: ``_RUST_REACH_KEY +
 # dir`` has one per crate directory the crate at ``dir`` reaches
 # (``load_cargo_reach``), and ``_RUST_MANIFEST_KEY`` one per crate
@@ -12750,8 +12809,8 @@ def _build_index(files: list[FileMap]) -> dict[str, list[Symbol]]:
     ``_RUST_VARIANT_KEY``, ``_CPP_SCOPE_KEY``, ``_CPP_USING_KEY``,
     ``_CPP_FILE_SCOPES_KEY``, ``_CPP_FILE_USING_KEY``,
     ``_CPP_DECLARED_KEY``, ``_OWN_CTOR_KEY``, ``_EXTENDS_KEY``,
-    ``_RUST_RENAMED_KEY``, ``_RUST_DOT_KEY``, ``_RUST_TRAIT_REACH_KEY``
-    and ``_SUPERS_KEY`` entries."""
+    ``_RUST_RENAMED_KEY``, ``_RUST_DOT_KEY``, ``_RUST_TRAIT_REACH_KEY``,
+    ``_JS_UNWIRED_KEY`` and ``_SUPERS_KEY`` entries."""
     index: dict[str, list[Symbol]] = {}
     for fm in files:
         for sym in fm.symbols:
@@ -12772,6 +12831,7 @@ def _build_index(files: list[FileMap]) -> dict[str, list[Symbol]]:
     _index_constructions(files, index)
     _index_supertypes(files, index)
     _index_rust_trait_reach(index)
+    _index_js_unwired(files, index)
     for name, original in sorted(rust_renames(files)):
         index.setdefault(_RUST_RENAMED_KEY + name, []).append(
             _stand_in(original)
@@ -12794,6 +12854,64 @@ def _index_symbol(sym: Symbol, index: dict[str, list[Symbol]]) -> None:
         for scope in _PATH_SPLIT.split(sym.qualname)[:-1]:
             if scope:
                 index.setdefault(_CPP_SCOPE_KEY + scope, [sym])
+
+
+def _index_js_unwired(
+    files: list[FileMap], index: dict[str, list[Symbol]]
+) -> None:
+    """File the JS/TS names only unwired plain functions carry under
+    ``_JS_UNWIRED_KEY``."""
+    wired = js_value_ref_names(files)
+    names = {
+        s.name
+        for fm in files
+        for s in fm.symbols
+        if s.language in _JS_FAMILY and s.name not in wired
+    }
+    for name in sorted(names):
+        family = [s for s in index.get(name, ()) if s.language in _JS_FAMILY]
+        if all(_js_plain_function(s) for s in family):
+            index[_JS_UNWIRED_KEY + name] = family
+
+
+def _js_plain_function(sym: Symbol) -> bool:
+    """Whether ``sym`` is a function declared on its own, not a method
+    or an object literal's member."""
+    return (
+        sym.kind == "function"
+        and not sym.in_literal
+        and "." not in sym.qualname
+    )
+
+
+def js_value_ref_names(files: list[FileMap]) -> set[str]:
+    """``js_file_value_ref_names`` over every file."""
+    return {
+        name
+        for fm in files
+        for name in js_file_value_ref_names(fm.path, fm.language, fm.refs)
+    }
+
+
+def js_file_value_ref_names(
+    path: str, language: str, refs: list[RawRef] | list[dict]
+) -> set[str]:
+    """The names a non-test JS/TS file uses as values with no local
+    binding of that name in the way: ``{ isDirectory }``, ``obj.f =
+    f``, ``g(f)``. A test's ``vi.mocked(f)`` or ``expect(f)`` hands
+    ``f`` to the test framework, not to the code under test.
+
+    ``refs`` are ``RawRef``s or their cached dicts. The incremental
+    resolve gate reads this too: a file gaining or losing one changes
+    which plain functions member calls in other files can reach.
+    """
+    if language not in _JS_FAMILY or is_test_path(path):
+        return set()
+    return {
+        r["name"] if isinstance(r, dict) else r.name
+        for r in refs
+        if (r.get("bound") if isinstance(r, dict) else r.bound) is None
+    }
 
 
 def _index_rust_trait_reach(index: dict[str, list[Symbol]]) -> None:

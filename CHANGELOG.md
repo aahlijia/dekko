@@ -22,6 +22,17 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
 - **`diff`, `affected` and `workset` say how long a slow stale-map
   regen took**, as the read commands already did (`note: the stale map
   took N s to regenerate`).
+- **A JS/TS call on a local or parameter no longer ties unrelated
+  top-level functions.** `entry.isDirectory()` on a loop variable was
+  ambiguous between two repo files' `isDirectory` functions, and
+  `reader.releaseLock()` landed on the repo's one `releaseLock`. A
+  function declared on its own becomes some object's property only
+  through its module (an `import * as`, `require` or `import()`
+  binding, which still reach it) or by being used as a value
+  somewhere outside tests (`{ isDirectory }`, `obj.f = f`). With
+  neither, such a call is external. cline's `isDirectory` ambiguous
+  rows drop from 48 to 14 and its ambiguous rows from 2,161 to 2,109;
+  claude-code loses 6 wrong call sites and obsidian-help 34.
 - **A Rust trait in a crate the caller can't use no longer hides a
   std method on an outside-typed value.** A parameter typed with an
   outside type (`text: &str`, `stream: TcpStream`) read as the

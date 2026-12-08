@@ -1,0 +1,145 @@
+"""What a JS/TS call with a receiver can and can't reach.
+
+``entry.isDirectory()`` on a loop variable tied two unrelated top-level
+``isDirectory`` functions.
+"""
+
+from pathlib import Path
+
+from dekko.core.model import CallGraph
+from dekko.core.resolver import resolve
+from dekko.repo_ops import map_repository
+
+
+def _graph(root: Path, sources: dict[str, str]) -> CallGraph:
+    (root / "package.json").write_text("{}")
+    for rel, text in sources.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    files, _ = map_repository(
+        root, subpath=None, excludes=(), max_file_size=1_000_000
+    )
+    return resolve(files, root=root)
+
+
+def _callees(graph: CallGraph, caller: str) -> set[str]:
+    return {e.callee for e in graph.edges if e.caller == caller}
+
+
+def _ambiguous_names(graph: CallGraph, caller: str) -> set[str]:
+    return {name for c, name, _ in graph.ambiguous if c == caller}
+
+
+_FS = {
+    "src/fsu.ts": (
+        "export function zzIsDir(p: string): boolean { return !!p }\n"
+    ),
+    "src/other.ts": (
+        "export function zzIsDir(p: string): boolean { return !p }\n"
+    ),
+}
+
+
+def test_a_loop_local_reaches_no_plain_function(tmp_path: Path) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            **_FS,
+            "src/use.ts": (
+                "export function walk(entries: string[]) {\n"
+                "  for (const entry of entries) { entry.zzIsDir() }\n"
+                "}\n"
+            ),
+        },
+    )
+    assert _callees(g, "src/use.ts::walk") == set()
+    assert _ambiguous_names(g, "src/use.ts::walk") == set()
+
+
+def test_a_namespace_import_still_reaches_its_function(
+    tmp_path: Path,
+) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            **_FS,
+            "src/use.ts": (
+                "import * as fsu from './fsu'\n"
+                "export function walk(dir: string) { fsu.zzIsDir(dir) }\n"
+            ),
+        },
+    )
+    assert _callees(g, "src/use.ts::walk") == {"src/fsu.ts::zzIsDir"}
+
+
+def test_a_required_module_still_reaches_its_function(tmp_path: Path) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            "src/c.js": "function zzLone() {}\nmodule.exports = { zzLone }\n",
+            "src/b.js": (
+                "function go() {\n"
+                "  const m = require('./c')\n"
+                "  m.zzLone()\n"
+                "}\n"
+            ),
+        },
+    )
+    assert _callees(g, "src/b.js::go") == {"src/c.js::zzLone"}
+
+
+def test_a_function_handed_on_as_a_value_stays_reachable(
+    tmp_path: Path,
+) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            "src/d.ts": "export function zzTop() {}\n",
+            "src/wire.ts": (
+                "import { zzTop } from './d'\n"
+                "export const handlers = { zzTop }\n"
+            ),
+            "src/e.ts": "export function use(o: any) { o.zzTop() }\n",
+        },
+    )
+    assert _callees(g, "src/e.ts::use") == {"src/d.ts::zzTop"}
+
+
+def test_a_test_mocking_a_function_does_not_hand_it_on(tmp_path: Path) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            "src/d.ts": "export function zzTop() {}\n",
+            "src/d.test.ts": (
+                "import { zzTop } from './d'\nexpect(zzTop).toBeDefined()\n"
+            ),
+            "src/e.ts": "export function use(o: any) { o.zzTop() }\n",
+        },
+    )
+    assert _callees(g, "src/e.ts::use") == set()
+
+
+def test_a_callback_parameter_may_hold_a_module(tmp_path: Path) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            "src/c.ts": "export function zzLone() {}\n",
+            "src/b.ts": (
+                "export function go() {\n"
+                "  void import('./c.js').then(m => m.zzLone())\n"
+                "}\n"
+            ),
+        },
+    )
+    assert _callees(g, "src/b.ts::go") == {"src/c.ts::zzLone"}
+
+
+def test_a_property_of_a_local_is_read_as_before(tmp_path: Path) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            "src/d.ts": "export function zzTop() {}\n",
+            "src/e.ts": "export function use(o: any) { o.api.zzTop() }\n",
+        },
+    )
+    assert _callees(g, "src/e.ts::use") == {"src/d.ts::zzTop"}

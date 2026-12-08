@@ -1628,3 +1628,42 @@ def test_a_new_cargo_dependency_keeps_incremental_equal_to_full(
 
     _map(root, "--full")
     assert _graph_json(root) == incremental
+
+
+# A function used as a value in another file decides whether a call on
+# a local elsewhere can reach it, and no symbol changes when it is.
+VALUE_REF_SRC = {
+    "d.ts": "export function zzTop() {}\nexport const n = 1\n",
+    "user.ts": "export function use(o: any) {\n  o.zzTop();\n}\n",
+    "other.ts": "export function other() {\n  return 1;\n}\n",
+}
+_WIRED = VALUE_REF_SRC["d.ts"].replace("n = 1", "n = { zzTop }")
+
+
+def test_gate_widens_when_a_function_is_handed_on_as_a_value(
+    make_mapped_repo: RepoFactory,
+) -> None:
+    root = make_mapped_repo(VALUE_REF_SRC)
+    (root / "d.ts").write_text(_WIRED)
+    reuse = _build(root)
+    assert reuse is not None
+    assert reuse.dirty == {"d.ts", "user.ts"}
+
+
+def test_value_ref_edit_keeps_incremental_equal_to_full(
+    make_mapped_repo: RepoFactory,
+) -> None:
+    root = make_mapped_repo(VALUE_REF_SRC)
+    (root / "d.ts").write_text(_WIRED)
+
+    _map(root)
+    incremental = _graph_json(root)
+
+    _map(root, "--full")
+    full = _graph_json(root)
+
+    assert incremental == full
+    ids = incremental["ids"]
+    assert ("user.ts::use", "d.ts::zzTop") in {
+        (ids[e["caller"]], ids[e["callee"]]) for e in incremental["edges"]
+    }
