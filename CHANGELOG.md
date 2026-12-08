@@ -56,6 +56,19 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   that is a command string (`trap 'rm -f "$tmp"' TERM`) is not parsed.
   Cached bash files re-extract on the next `map`.
 
+### Performance
+- **The first stale `diff`, `affected` or `workset` after an edit no
+  longer re-maps the map's own commit** when the map was built from a
+  clean tree at that commit. That map already is the commit's snapshot,
+  so it serves as the old side directly instead of a `git archive`
+  export and a full re-map, and lands in the rev-cache as before: 0.61x
+  the time on cline (11.3 s to 6.9 s) and 0.59x on spring-boot (39.2 s
+  to 23.2 s), with identical output. `dekko map` records `git_clean` in
+  its provenance for this. A map built with a tracked file edited, an
+  explicit rev other than the map's commit, or more than 500 files
+  moved since the map take the export as before; untracked docs don't
+  count.
+
 ## [1.14.0] - 2026-12-08
 
 ### Added

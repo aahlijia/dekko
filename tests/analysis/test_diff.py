@@ -167,6 +167,8 @@ def test_diff_export_extraction_failure_is_not_called_a_bad_rev(
 ) -> None:
     """A full disk during extraction used to read "unknown rev or not
     a git repo" for a perfectly valid rev."""
+    # A clean map would serve as the old side; this pins the export.
+    monkeypatch.setattr(diff, "_old_side_from_map", lambda *a: None)
     root = _repo(tmp_path, BASE)
     (root / "a.py").write_text("def f() -> int:\n    return 2\n")
 
@@ -184,6 +186,8 @@ def test_diff_uses_no_tar_binary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """export_rev extracts via stdlib tarfile, never the tar binary."""
+    # A clean map would serve as the old side; this pins the export.
+    monkeypatch.setattr(diff, "_old_side_from_map", lambda *a: None)
     root = _repo(tmp_path, BASE)
     (root / "a.py").write_text("def f() -> int:\n    return 2\n")
 
@@ -481,6 +485,8 @@ def test_diff_rev_cache_hit_skips_reexport(
     """A second ``diff`` call against the same rev must
     reuse the cached old-side snapshot instead of paying the
     export/tarfile-extract/re-parse cost again."""
+    # A clean map would serve as the old side; this pins the export.
+    monkeypatch.setattr(diff, "_old_side_from_map", lambda *a: None)
     root = _repo(tmp_path, BASE)
     (root / "a.py").write_text("def f() -> int:\n    return 2\n")
     _commit_all(root, "change f")
@@ -886,6 +892,8 @@ def test_both_sides_get_their_own_cache_over_one_load(
     """The old side stores old-rev extractions into its cache, which
     the new side's plan would read as the current tree, so each side
     needs its own ``IncrementalCache``. The file is parsed once."""
+    # A clean map would serve as the old side; this pins the export.
+    monkeypatch.setattr(diff, "_old_side_from_map", lambda *a: None)
     root = _repo(tmp_path, BASE)
     (root / "a.py").write_text("def f() -> int:\n    return 7\n")
     loads: list[Path] = []
@@ -936,6 +944,8 @@ def test_follow_symlinks_from_provenance_reaches_both_sides(
     """A ``--follow-symlinks`` map discovers symlinked files; a diff
     that drops the option discovers a different file set on each side
     than the map it's compared with."""
+    # A clean map would serve as the old side; this pins the export.
+    monkeypatch.setattr(diff, "_old_side_from_map", lambda *a: None)
     root = _repo(tmp_path, BASE)
     assert cli.main(["map", str(root), "--quiet", "--follow-symlinks"]) == 0
     (root / "a.py").write_text("def f() -> int:\n    return 7\n")

@@ -263,6 +263,8 @@ def test_affected_rev_cache_hit_skips_reexport(
     """A second ``affected`` call against the same rev
     must reuse the cached old-side snapshot (``diff.old_snapshot``)
     instead of re-exporting and re-parsing the rev from scratch."""
+    # A clean map would serve as the old side; this pins the export.
+    monkeypatch.setattr(diff, "_old_side_from_map", lambda *a: None)
     root = _repo(tmp_path, BASE)
     _change_core(root)
 
@@ -289,6 +291,8 @@ def test_affected_shares_rev_cache_with_diff(
     (both call ``diff.old_snapshot``) — a ``diff`` call against a rev
     should warm the cache for a later ``affected`` call against the
     identical rev, and vice versa."""
+    # A clean map would serve as the old side; this pins the export.
+    monkeypatch.setattr(diff, "_old_side_from_map", lambda *a: None)
     root = _repo(tmp_path, BASE)
     _change_core(root)
 
@@ -712,6 +716,8 @@ def test_changes_reuses_provided_index_no_reload(
     ``workset.seed_from_rev`` does), ``affected.changes()`` must reuse
     it outright rather than paying a second, redundant
     ``mapfile.load_map`` for the same map.json."""
+    # A clean map would serve as the old side; this pins the export.
+    monkeypatch.setattr(diff, "_old_side_from_map", lambda *a: None)
     root = _repo(tmp_path, BASE)
     _change_core(root)
     index = mapfile.load_map(root)
@@ -739,6 +745,8 @@ def test_affected_jobs_flag_reaches_old_snapshot(
     regardless of core count because ``dekko affected`` never had a
     ``--jobs`` flag to pass through. ``dekko affected --jobs N`` must
     now reach ``diff.old_snapshot`` with the resolved worker count."""
+    # A clean map would serve as the old side; this pins the export.
+    monkeypatch.setattr(diff, "_old_side_from_map", lambda *a: None)
     root = _repo(tmp_path, BASE)
     _change_core(root)
 

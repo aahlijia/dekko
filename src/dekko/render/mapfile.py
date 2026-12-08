@@ -654,13 +654,14 @@ def compute_provenance(
         JSON-serializable provenance dict.
     """
     denom = len(graph.edges) + len(graph.ambiguous)
+    commit = _git_commit(root)
     return {
         # The *loaded* identity, not a live dist-info read: a
         # long-lived process must never stamp a version it isn't
         # running (see ``selfcheck``).
         "tool_version": selfcheck.loaded_version(),
         "spec_hash": selfcheck.loaded_spec(),
-        "git_commit": _git_commit(root),
+        "git_commit": commit,
         "subpath": subpath,
         "excludes": list(excludes),
         "max_file_size": max_file_size,
@@ -669,6 +670,8 @@ def compute_provenance(
         "stat": {rel: _stat_sig(root / rel) for rel in paths},
         "doc_files": {rel: _file_hash(root / rel) for rel in doc_paths},
         "doc_stat": {rel: _stat_sig(root / rel) for rel in doc_paths},
+        # After the hashes, so an edit made while they were read shows.
+        "git_clean": _git_clean(root, commit),
         "unsupported": _unsupported_summary(skipped),
         "build_scripts": _build_script_summary(skipped),
         "vendored_excluded": _vendored_summary(skipped),
@@ -697,6 +700,45 @@ def _git_commit(root: Path) -> str | None:
     if proc.returncode != 0:
         return None
     return proc.stdout.strip()
+
+
+def _git_clean(root: Path, commit: str | None) -> bool:
+    """Whether ``root``'s tracked files all match ``commit`` right now.
+
+    Lets ``diff`` take a stale map as ``commit``'s own snapshot instead
+    of exporting and re-mapping it. Untracked files are not checked
+    here (``git status`` would walk every untracked folder on each
+    map); ``diff`` compares the map's file list with the commit's.
+    """
+    if commit is None:
+        return False
+    try:
+        proc = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(root),
+                "status",
+                "--porcelain=v2",
+                "--branch",
+                "--untracked-files=no",
+                "--",
+                ".",
+                ":(exclude).dekko",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if proc.returncode != 0:
+        return False
+    lines = proc.stdout.splitlines()
+    # HEAD may have moved since ``commit`` was read.
+    return f"# branch.oid {commit}" in lines and all(
+        line.startswith("#") for line in lines
+    )
 
 
 def _file_hash(path: Path) -> str:

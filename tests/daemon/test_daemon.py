@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from dekko import selfcheck
+from dekko.analysis import diff
 from dekko.integrations import cli
 from dekko.daemon import daemon
 from dekko.daemon import daemon_transport as dt
@@ -2176,6 +2177,8 @@ def test_daemon_diff_cache_miss_on_edit_still_reports_correctly(
     ``map.json``) still reports the edit correctly. The stale map is
     judged from its provenance sidecar and never parsed: parsing it
     only to reject it was pure cost (5.7 s on tensorflow)."""
+    # A clean map would serve as the old side; this pins the export.
+    monkeypatch.setattr(diff, "_old_side_from_map", lambda *a: None)
     root = daemon_thread_git_root
     calls: list[Path] = []
     real_load_map = mapfile.load_map

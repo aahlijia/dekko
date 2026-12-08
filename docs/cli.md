@@ -2394,6 +2394,19 @@ right after a commit or checkout: the old side would only rebuild
 what's already on disk, so both sides come from the current map, no
 old-side reparse runs, and no rev-cache entry is written.
 
+The same holds once you edit, as long as the map was built from a
+clean tree (no change to a tracked file; dekko records this in the
+map's provenance as `git_clean`) and the rev is the map's own commit,
+the default. The map on disk is then that commit's snapshot, so a
+stale `diff`, `affected` or `workset` takes it as the old side instead
+of exporting and re-mapping the commit, and saves it to the rev-cache.
+dekko first checks that every source file the map holds is tracked
+at that commit and that every source file changed since the map still
+matches the commit; any doubt falls back to the export. Docs don't
+count, since they never reach the comparison, so an untracked or
+edited Markdown file doesn't block this. A map built with edits to a
+tracked file is never used this way.
+
 When the old side does have to be built, it reuses the working tree's
 cached call resolution for every file the difference between the rev
 and the last `dekko map` can't reach, the way an incremental `map`

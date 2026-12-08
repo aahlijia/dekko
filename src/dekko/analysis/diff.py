@@ -61,6 +61,10 @@ DEFAULT_BUDGET = 4000
 # it's likely to matter.
 _SEQUENTIAL_DISCLOSURE_THRESHOLD = 5000
 
+# Past this many files moved since the map, reading each one at the
+# old rev stops being cheaper than exporting it.
+_MAP_AS_OLD_SIDE_MAX_MOVED = 500
+
 # How often to re-check the rev-cache while another
 # process is already building the old-side snapshot for the same SHA,
 # and how long to wait before giving up and building an uncoordinated
@@ -165,6 +169,11 @@ def _body_hashes_for_path(
         )
     except OSError:
         return {s.id: "" for s in syms}
+    return _hash_bodies(lines, syms)
+
+
+def _hash_bodies(lines: list[str], syms: list[Symbol]) -> dict[str, str]:
+    """Hash each symbol's lines out of one file's ``lines``."""
     out: dict[str, str] = {}
     for s in syms:
         body = "\n".join(lines[s.start_line - 1 : s.end_line])
@@ -569,6 +578,9 @@ def snapshot_pair(
     of ``target_rev`` is skipped: it could only rebuild what is
     already on disk. No rev-cache entry is written on that path, since
     the rev-cache only holds snapshots built from the commit itself.
+    A stale map built from a clean tree at ``target_rev`` is that
+    commit's snapshot too, and serves as the old side without an
+    export (see ``_old_side_from_map``).
 
     A stale map's new side is re-mapped in memory. With ``persist``,
     that re-map is also written as the map (see ``_persist_hook``), so
@@ -613,23 +625,25 @@ def snapshot_pair(
     # Parsed at most once, and only if a side actually extracts: a
     # rev-cache hit with a fresh index needs neither side's cache.
     load_cache = memoize(lambda: cache_mod.load(root))
-    try:
-        old = old_snapshot(
-            root,
-            target_rev,
-            subpath,
-            excludes,
-            max_file_size,
-            load_cache,
-            jobs=jobs,
-            follow_symlinks=follow_symlinks,
-        )
-    except ExportError as exc:
-        print(
-            f"dekko: cannot export git rev '{target_rev}': {exc}",
-            file=sys.stderr,
-        )
-        return None
+    old = _old_side_from_map(root, target_rev, current)
+    if old is None:
+        try:
+            old = old_snapshot(
+                root,
+                target_rev,
+                subpath,
+                excludes,
+                max_file_size,
+                load_cache,
+                jobs=jobs,
+                follow_symlinks=follow_symlinks,
+            )
+        except ExportError as exc:
+            print(
+                f"dekko: cannot export git rev '{target_rev}': {exc}",
+                file=sys.stderr,
+            )
+            return None
 
     new = _recall_new_side(root, current)
     if new is not None:
@@ -658,6 +672,110 @@ def snapshot_pair(
     if changes is not None:
         _remember_new_side(root, changes, new)
     return old, new
+
+
+def _old_side_from_map(
+    root: Path, target_rev: str, current: repo_ops.CurrentSide
+) -> Snapshot | None:
+    """A stale map as ``target_rev``'s snapshot, or ``None`` if unproven.
+
+    A map built from a clean tree at ``target_rev`` holds what exporting
+    and re-mapping that commit would build, so this skips the export,
+    which costs about a full ``dekko map`` on a large repo. Proof: the
+    same dekko build recorded ``git_clean`` at that commit, every file
+    code file the map holds is tracked there, and every code file that
+    moved since the map still matches the commit in the map's recorded
+    hash. Docs never reach the snapshot, so an untracked or edited doc
+    doesn't block this. Moved files' bodies are hashed from the
+    commit's content. The result is saved to the rev-cache like an
+    exported one.
+    """
+    prov = current.provenance
+    freshness = current.freshness
+    if (
+        not prov.get("git_clean")
+        or freshness is None
+        or freshness.reason != "content"
+        or freshness.process_outdated
+    ):
+        return None
+    sha = revcache.resolve_sha(root, target_rev)
+    if (
+        sha is None
+        or sha != prov.get("git_commit")
+        or revcache.has_entry(root, sha)
+    ):
+        return None
+    old_text = _moved_code_at(root, sha, prov, freshness)
+    if old_text is None:
+        return None
+    index = mapfile.load_map(root)
+    if index is None or index.provenance != prov:
+        return None  # rewritten since its provenance was judged
+    snap = snapshot_from_index(index, root)
+    for rel, data in old_text.items():
+        lines = data.decode("utf-8", errors="replace").splitlines()
+        snap.body.update(
+            _hash_bodies(lines, index.symbols_by_path.get(rel, []))
+        )
+    revcache.save(root, sha, snap)
+    return snap
+
+
+def _moved_code_at(
+    root: Path, sha: str, prov: dict, freshness: mapfile.Freshness
+) -> dict[str, bytes] | None:
+    """Each moved code file's content at ``sha``, or ``None`` on a doubt.
+
+    ``None`` unless every code file the map recorded is tracked at
+    ``sha`` and every moved one still has, at ``sha``, the hash the map
+    recorded. A file new since the map and absent from ``sha`` is
+    skipped.
+    """
+    moved = [*freshness.added, *freshness.removed, *freshness.changed]
+    if len(moved) > _MAP_AS_OLD_SIDE_MAX_MOVED:
+        return None
+    recorded: dict[str, str] = prov.get("files", {})
+    docs = prov.get("doc_files", {})
+    tracked = tracked_at_rev(root, sha)
+    if tracked is None or not recorded.keys() <= set(tracked):
+        return None
+    old_text: dict[str, bytes] = {}
+    for rel in moved:
+        if rel in docs:
+            continue
+        data = _content_at(root, sha, rel)
+        if data is None and rel not in recorded:
+            continue  # new since the map, and not in the commit either
+        if data is None or _short_hash(data) != recorded.get(rel):
+            return None
+        old_text[rel] = data
+    return old_text
+
+
+def _short_hash(data: bytes) -> str:
+    """The content hash a map records for a file (see ``mapfile``)."""
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def _content_at(root: Path, sha: str, rel: str) -> bytes | None:
+    """``rel``'s content at ``sha`` as a checkout writes it, or ``None``."""
+    try:
+        proc = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(root),
+                "cat-file",
+                "--filters",
+                f"{sha}:./{rel}",
+            ],
+            capture_output=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout if proc.returncode == 0 else None
 
 
 def _persist_hook(
