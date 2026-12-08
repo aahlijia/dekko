@@ -1,6 +1,6 @@
 [project]
 name = "dekko"
-version = "1.14.14"
+version = "1.14.15"
 description = "Static code map for any repo (MAP.md + map.json), plus Claude Code, Codex and Cursor plugins"
 readme = "README.md"
 license = "MIT"

@@ -176,6 +176,14 @@ def _writer(name: str) -> dict[str, str]:
     )
 
 
+_HANDLE = (
+    "use std::io::Write;\n"
+    "use std::net::TcpStream;\n"
+    "pub fn handle(mut stream: TcpStream) {\n"
+    '    stream.write_all(b"ok").unwrap();\n'
+    "}\n"
+)
+
 # No type on the receiver: only the candidates' crates can decide.
 _HANDLE_UNTYPED = (
     "pub fn handle() {\n"
@@ -214,3 +222,35 @@ def test_tie_in_file_under_no_crate_stays_ambiguous(tmp_path: Path) -> None:
     }
     graph = _graph(tmp_path, sources | {"lib/web.rs": _HANDLE_UNTYPED})
     assert len(_ambiguous(graph, "lib/web.rs::handle")["write_all"]) >= 2
+
+
+_OWN_BUF = (
+    "pub struct Buf;\n"
+    "impl Buf {\n"
+    "    pub fn write_all(&mut self, buf: &[u8]) -> u8 {\n"
+    "        0\n"
+    "    }\n"
+    "}\n"
+)
+
+
+def test_unreached_trait_leaves_outside_parameter_outside(
+    tmp_path: Path,
+) -> None:
+    graph = _graph(
+        tmp_path,
+        _writer("a") | _writer("b") | _crate("web", _HANDLE + _OWN_BUF),
+    )
+    caller = "crates/web/src/web.rs::handle"
+    assert _pairs(graph, caller) == set()
+    assert "write_all" not in _ambiguous(graph, caller)
+    assert "stream.write_all" in _externals(graph, caller)
+
+
+def test_reached_trait_can_still_bring_the_method(tmp_path: Path) -> None:
+    graph = _graph(
+        tmp_path,
+        _writer("a") | _crate("web", _HANDLE + _OWN_BUF, deps="a"),
+    )
+    caller = "crates/web/src/web.rs::handle"
+    assert "stream.write_all" not in _externals(graph, caller)

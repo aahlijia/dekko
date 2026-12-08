@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "dekko: static code map generator for coding agents",
-    "version": "1.14.14"
+    "version": "1.14.15"
   },
   "plugins": [
     {

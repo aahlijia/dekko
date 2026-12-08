@@ -7356,7 +7356,7 @@ def _walk_rust_number(call: RawCall, ctx: _WalkCtx) -> WalkResult | None:
     It abstains when a repo trait can bring the name to an outside type
     (``impl Lerp for f32`` makes ``(x - 1.0).lerp(..)`` the repo's).
     """
-    if ctx.index.get(_RUST_TRAIT_REACH_KEY + call.name):
+    if _rust_trait_brings(call, ctx):
         return None
 
     return _WALK_FOREIGN
@@ -7713,7 +7713,7 @@ def _walk_rust_outside_self(
     written = "::" in owner or owner in _RUST_PRELUDE_TYPES
     if not (written or owner in _RUST_PRIMITIVES):
         return None
-    if ctx.index.get(_RUST_TRAIT_REACH_KEY + call.name):
+    if _rust_trait_brings(call, ctx):
         return None
     if _walk_container(caller, ctx).kind != "unknown":
         return None
@@ -7794,6 +7794,24 @@ def _walk_outside_param(
     return result
 
 
+def _rust_trait_brings(call: RawCall, ctx: _WalkCtx) -> bool:
+    """Whether a repo trait the caller's crate reaches can bring
+    ``call.name`` to a value of an outside type.
+
+    A trait in a crate the caller can't use is never in scope there:
+    two other Cargo packages' ``trait Write`` kept
+    ``stream.write_all(..)`` on a ``TcpStream`` parameter from reading
+    as std's, and on zed a ``len`` trait method elsewhere did the same
+    for ``text.len()`` on a ``&str``. A trait implemented for an
+    outside type in a reachable crate is listed under the same key, so
+    it still counts.
+    """
+    return any(
+        not _rust_crate_unreachable(call, method, ctx.index)
+        for method in ctx.index.get(_RUST_TRAIT_REACH_KEY + call.name, ())
+    )
+
+
 def _rust_param_abstains(text: str, call: RawCall, ctx: _WalkCtx) -> bool:
     """Whether a Rust parameter type's outside reading can't be trusted.
 
@@ -7807,7 +7825,7 @@ def _rust_param_abstains(text: str, call: RawCall, ctx: _WalkCtx) -> bool:
     """
     if "Self" in _TYPE_TOKEN_RE.findall(text):
         return True
-    if ctx.index.get(_RUST_TRAIT_REACH_KEY + call.name):
+    if _rust_trait_brings(call, ctx):
         return True
     imports = ctx.imports_by_file.get(call.path, {})
     for token, _ in _typed_param_token_candidates(text):

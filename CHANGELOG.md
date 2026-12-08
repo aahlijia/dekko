@@ -22,6 +22,15 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
 - **`diff`, `affected` and `workset` say how long a slow stale-map
   regen took**, as the read commands already did (`note: the stale map
   took N s to regenerate`).
+- **A Rust trait in a crate the caller can't use no longer hides a
+  std method on an outside-typed value.** A parameter typed with an
+  outside type (`text: &str`, `stream: TcpStream`) read as the
+  outside type's method unless some repo trait declared the same name,
+  wherever that trait lived. Now only a trait the caller's crate
+  depends on counts. zed loses 34 wrong call sites on 22 pairs, such
+  as `text.len()` on a `&str` landing on `Rope.len`, and its
+  ambiguous rows drop from 71,135 to 70,913; rust-book's
+  `stream.write_all(..)` on a `TcpStream` parameter is std's.
 - **An ambiguous Rust method call no longer lists only crates its
   own crate can't use.** When every candidate of a tied `x.name(..)`
   call lives in a crate the caller's crate doesn't depend on, the call
