@@ -3125,8 +3125,12 @@ def _resolve_call(
     ):
         return
 
-    candidates = _bare_js_reachable(
-        call, _language_filtered(call, index.get(call.name, []))
+    candidates = _cpp_nameable(
+        call,
+        _bare_js_reachable(
+            call, _language_filtered(call, index.get(call.name, []))
+        ),
+        index,
     )
     if not candidates:
         alias = _language_filtered(
@@ -3473,6 +3477,38 @@ def _bare_js_call(call: RawCall) -> bool:
     the enclosing class's members, so they are left alone.
     """
     return _written_bare(call) and _site_language(call.path) in _JS_FAMILY
+
+
+def _cpp_nameable(
+    call: RawCall, symbols: list[Symbol], index: dict[str, list[Symbol]]
+) -> list[Symbol]:
+    """``symbols`` without the C++ functions only another source file
+    can name (``_CPP_LOCAL_FUNCTIONS_KEY``), when ``call`` is a C/C++
+    call.
+
+    Left in, a test file's ``static`` or unnamed-namespace helper is a
+    candidate for every same-named call in the repo: one ``success()``
+    helper tied 1,500 ``mlir::success()`` calls.
+    """
+    elsewhere = {
+        s.id
+        for s in index.get(_CPP_LOCAL_FUNCTIONS_KEY + call.name, [])
+        if s.path != call.path
+    }
+    if not elsewhere or _site_language(call.path) not in _CPP_FAMILY:
+        return symbols
+
+    nameable = [s for s in symbols if s.id not in elsewhere]
+    if len(nameable) == len(symbols):
+        return symbols
+    # A lone function or method left standing would be picked on its
+    # name alone, and those picks were mostly wrong (a bare call in a
+    # fixture meaning its own method). Keep the rivals so the call
+    # stays as it was; a pick of one is still vetoed in
+    # ``_resolve_call``. A lone class is a construction, and stands.
+    functions = sum(1 for s in nameable if s.kind == "function")
+    lone_method = len(nameable) == 1 and nameable[0].kind == "method"
+    return symbols if functions == 1 or lone_method else nameable
 
 
 def _bare_js_reachable(call: RawCall, symbols: list[Symbol]) -> list[Symbol]:
@@ -12758,9 +12794,14 @@ _CPP_PHANTOM_KEY = "::cpp-phantom::"
 _CPP_DECLARED_KEY = "::cpp-declared::"
 # Reserved ``index`` namespace: ``_CPP_SOURCE_LOCAL_KEY + sym.id`` is
 # present when ``sym`` is a C/C++ class defined only in source files,
-# or a member of one defined in the member's own file
-# (``_index_cpp_source_locals``). Only that file can name it.
+# a member of one defined in the member's own file, or a C++ function
+# with internal linkage in a source file (``_index_cpp_source_locals``).
+# Only that file can name it.
 _CPP_SOURCE_LOCAL_KEY = "::cpp-source-local::"
+# Reserved ``index`` namespace: ``_CPP_LOCAL_FUNCTIONS_KEY + name`` lists
+# the C++ functions with internal linkage named ``name`` in source files,
+# so a call drops them without scanning its candidates.
+_CPP_LOCAL_FUNCTIONS_KEY = "::cpp-local-functions::"
 
 # Reserved ``index`` namespaces for a JS/TS or Python construction
 # (``_constructed_by_count``). ``_OWN_CTOR_KEY + "path::Qualname"``
@@ -13014,8 +13055,9 @@ def _index_cpp_file_scopes(
 def _index_cpp_source_locals(
     files: list[FileMap], index: dict[str, list[Symbol]]
 ) -> None:
-    """File the C/C++ classes no header defines, and their members,
-    under ``_CPP_SOURCE_LOCAL_KEY``.
+    """File the C/C++ classes no header defines, their members, and
+    the C++ functions with internal linkage in source files, under
+    ``_CPP_SOURCE_LOCAL_KEY``.
 
     C++ names a class only in a translation unit that sees its
     definition, and a class defined in a ``.cc`` file is seen by that
@@ -13023,7 +13065,9 @@ def _index_cpp_source_locals(
     definition in any header is left out, so an out-of-line ``T::f`` in
     ``t.cc`` for a ``T`` in ``t.h`` is not local. Two source files may
     each hold a same-named class, so a member counts only when its own
-    file defines the class.
+    file defines the class. A ``static`` or unnamed-namespace function
+    is its translation unit's own by the language's rule (in a header,
+    every includer gets a copy, so headers are skipped).
     """
     homes: dict[str, set[str]] = {}
     for fm in files:
@@ -13036,12 +13080,19 @@ def _index_cpp_source_locals(
         for sym in fm.symbols:
             if sym.language in _CPP_FAMILY and _cpp_source_local(sym, homes):
                 index[_CPP_SOURCE_LOCAL_KEY + sym.id] = [sym]
+                if sym.kind == "function":
+                    index.setdefault(
+                        _CPP_LOCAL_FUNCTIONS_KEY + sym.name, []
+                    ).append(sym)
 
 
 def _cpp_source_local(sym: Symbol, homes: dict[str, set[str]]) -> bool:
     """Whether ``sym``, in a source file, is a class only source files
-    define, or a member of one its own file defines. ``homes`` maps each
-    C/C++ class qualname to the files defining it."""
+    define, a member of one its own file defines, or a C++ function with
+    internal linkage. ``homes`` maps each C/C++ class qualname to the
+    files defining it."""
+    if sym.kind == "function":
+        return sym.visibility == "private" and sym.language == "cpp"
     if sym.kind in TYPE_KINDS:
         owner = sym.qualname
         if _is_cpp_alias(sym):
@@ -13060,8 +13111,9 @@ def _cpp_source_local(sym: Symbol, homes: dict[str, set[str]]) -> bool:
 def _cpp_source_local_elsewhere(
     call: RawCall, target: Symbol, ctx: _WalkCtx
 ) -> bool:
-    """Whether a C/C++ ``call`` picked a class, or a member of one, that
-    only another source file can name (``_CPP_SOURCE_LOCAL_KEY``)."""
+    """Whether a C/C++ ``call`` picked a class, a member of one, or a
+    function that only another source file can name
+    (``_CPP_SOURCE_LOCAL_KEY``)."""
     return (
         target.path != call.path
         and _site_language(call.path) in _CPP_FAMILY

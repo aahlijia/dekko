@@ -182,8 +182,10 @@ class Symbol:
             limit dekko applies (``public``, ``protected``, Kotlin
             ``internal``, a member of an anonymous or local class, and
             every other language and kind). TypeScript: ``"private"``
-            for a method marked ``private``. The resolver vetoes a pick
-            the call site can't reach.
+            for a method marked ``private``. C++: ``"private"`` for a
+            definition with internal linkage (``static``, or in an
+            unnamed namespace) outside any class body. The resolver
+            vetoes a pick the call site can't reach.
         fields: The fields a type declares, in source order. Only
             type-kind symbols (``TYPE_KINDS``) carry them; the resolver
             walks a chained receiver (``self.hub.call()``) through them.

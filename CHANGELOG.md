@@ -22,6 +22,17 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
 - **`diff`, `affected` and `workset` say how long a slow stale-map
   regen took**, as the read commands already did (`note: the stale map
   took N s to regenerate`).
+- **A C++ `static` function, or one in an unnamed namespace, is no
+  longer a candidate for calls in other files.** No other file can
+  name such a function, yet a test file's `success()` helper tied
+  every `mlir::success()` call in tensorflow and a local
+  `TensorShape(..)` helper every construction of the class. A call
+  that would be left with one function or method once the helper is
+  dropped keeps its other candidates, so a lone survivor isn't picked
+  on its name alone. tensorflow's ambiguous rows drop from 131,086 to
+  126,794 (`TensorShape` from 1,775 to 2, `success` from 1,528 to 6),
+  and `unused` gains 3 rows and loses 6. These functions now carry
+  `"visibility": "private"` in `map.json`. C is unchanged.
 - **An aliased npm import no longer reaches a repo method of its
   original name.** `import { refreshAuthorization as
   sdkRefreshAuthorization } from "@modelcontextprotocol/sdk/client/auth.js"`

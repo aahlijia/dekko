@@ -819,6 +819,7 @@ def _jvm_visibility(language: str, def_node: Node) -> str | None:
     Kotlin: ``"private"`` when the declaration or any enclosing class
     or object is ``private``. TypeScript: ``"private"`` for a method
     marked ``private`` (an ES ``#name`` is its own symbol name instead).
+    C++: ``"private"`` for a definition with internal linkage.
 
     Args:
         language: The file's language name.
@@ -837,7 +838,35 @@ def _jvm_visibility(language: str, def_node: Node) -> str | None:
         return "private" if _kotlin_private_scope(def_node) else None
     if language in ("typescript", "tsx") and _ts_private_method(def_node):
         return "private"
+    if language == "cpp" and _cpp_internal_linkage(def_node):
+        return "private"
     return None
+
+
+def _cpp_internal_linkage(def_node: Node) -> bool:
+    """Whether a C++ definition outside any class body is ``static`` or
+    sits in an unnamed namespace, so no other translation unit can name
+    it.
+
+    An unnamed namespace holding a parse error isn't trusted: error
+    recovery can run it past its closing brace and take in the file's
+    public functions.
+    """
+    node = def_node.parent
+    while node is not None:
+        if node.type == "field_declaration_list":
+            return False
+        if (
+            node.type == "namespace_definition"
+            and node.child_by_field_name("name") is None
+        ):
+            return not node.has_error
+        node = node.parent
+
+    return any(
+        c.type == "storage_class_specifier" and _text(c) == "static"
+        for c in def_node.children
+    )
 
 
 def _ts_private_method(def_node: Node) -> bool:

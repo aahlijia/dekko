@@ -1991,9 +1991,10 @@ _PY_IMPORT_REBIND_VERSION = 1
 _CALL_ARG_COUNT_VERSION = 1
 
 # Bump when ``extractor._jvm_visibility`` changes which JVM methods and
-# constructors (or TS methods) get a ``Symbol.visibility`` or how
-# enclosing types narrow it. A walk up the tree outside any query.
-_JVM_VISIBILITY_VERSION = 2
+# constructors (or TS methods, or C++ functions) get a
+# ``Symbol.visibility`` or how enclosing types narrow it. A walk up the
+# tree outside any query.
+_JVM_VISIBILITY_VERSION = 3
 
 # Bump when ``extractor._java_written_type`` changes what a Java
 # ``new`` expression's callee text keeps of the type it writes (the

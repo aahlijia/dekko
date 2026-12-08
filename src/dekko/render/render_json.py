@@ -300,8 +300,9 @@ def _symbol_row(sym: Symbol) -> dict:
     """One ``"symbols"`` row: ``asdict`` minus the flags at their defaults.
 
     ``in_literal``/``literal_consumer`` are set on a small minority of
-    symbols (object-literal members), and ``visibility`` on JVM
-    methods only (``scope`` on nested JS/TS functions only), so
+    symbols (object-literal members), and ``visibility`` on JVM and
+    TS methods and C++ internal-linkage definitions only (``scope`` on
+    nested JS/TS functions only), so
     writing their defaults on every row would grow
     the symbol table for nothing. ``fields`` is on type-kind symbols
     only, and ``receiver`` on Go receivers only, so they go the same
