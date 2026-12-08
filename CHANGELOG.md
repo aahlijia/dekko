@@ -22,6 +22,13 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
 - **`diff`, `affected` and `workset` say how long a slow stale-map
   regen took**, as the read commands already did (`note: the stale map
   took N s to regenerate`).
+- **An ambiguous Rust method call no longer lists only crates its
+  own crate can't use.** When every candidate of a tied `x.name(..)`
+  call lives in a crate the caller's crate doesn't depend on, the call
+  is outside the repo: `stream.write_all(..)` on a `TcpStream` in one
+  Cargo package stopped listing two other packages' `Write.write_all`.
+  rust-book's ambiguous rows drop from 175 to 76 and zed's from 73,466
+  to 71,135; no resolved call changes.
 - **`unused` and `query type` see types written outside signatures.**
   A type counted as used only when it appeared in a parameter or
   return annotation, so `unused` listed live TypeScript types and

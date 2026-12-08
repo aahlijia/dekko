@@ -3215,7 +3215,7 @@ def _resolve_call(
             caller_id, target, call, by_name_path, index, edges, ambiguous
         )
         return
-    if len(candidates) < 2:
+    if len(candidates) < 2 or _rust_none_reachable(call, candidates, index):
         # Nothing live to be ambiguous among; see _sole_candidate_match.
         external.setdefault((caller_id, call.text), set()).add(call.line)
         return
@@ -4807,6 +4807,31 @@ def _rust_call_excludes(
     return _rust_call_shape_excludes(
         call, candidate
     ) or _rust_crate_unreachable(call, candidate, index)
+
+
+def _rust_none_reachable(
+    call: RawCall, candidates: list[Symbol], index: dict[str, list[Symbol]]
+) -> bool:
+    """Whether a Rust dot-call the ladder left ambiguous can reach none
+    of its candidates (``_rust_crate_unreachable``).
+
+    The ladder's veto drops a pick into an unreachable crate, but a tie
+    among such candidates never becomes a pick. On rust-book, where
+    every listing is its own package, ``stream.write_all(..)`` on a
+    ``TcpStream`` was disclosed among two other listings'
+    ``Write.write_all``; on zed, ``.context(..)`` on an ``anyhow``
+    result among crates the caller doesn't depend on. Such a call is
+    outside the repo. A row with one reachable candidate is left as it
+    is: the ladder already declined that one. Runs on the ambiguous
+    path only, and stops at the first reachable candidate.
+    """
+    if not (call.path.endswith(".rs") and _rust_is_dot_call(call)):
+        return False
+
+    return all(
+        c.language == "rust" and _rust_crate_unreachable(call, c, index)
+        for c in candidates
+    )
 
 
 def _rust_call_shape_excludes(call: RawCall, candidate: Symbol) -> bool:
