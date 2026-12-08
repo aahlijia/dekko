@@ -220,6 +220,17 @@ def docs_named(index: MapIndex, stem: str) -> list[str]:
     ][:3]
 
 
+def headings_named(index: MapIndex, text: str) -> list[str]:
+    """``doc#heading`` for the headings whose text is ``text``, as a
+    ``#heading`` target finds them; at most three."""
+    wanted = text.strip().lower()
+    return [
+        f"{s.path}#{s.anchor or slug(s.heading)}"
+        for s in index.doc_sections
+        if s.level and wanted in _names(s)
+    ][:3]
+
+
 def heading_hint(index: MapIndex, doc: str, heading: str) -> None:
     """Report a ``#heading`` that names no section, with what does."""
     print(f"dekko: no section '{heading}' in {doc}", file=sys.stderr)
@@ -242,22 +253,29 @@ def slug(heading: str) -> str:
 def sections_of(index: MapIndex, doc: str, heading: str | None) -> list[int]:
     """Section indexes of ``doc``, or of its sections named ``heading``.
 
-    ``heading`` matches the heading text case-insensitively, or its
-    GitHub-style slug, or the text after a leading emoji or symbol
-    (``license`` finds ``📜 License``), which a reader drops when typing.
+    ``heading`` matches the heading text case-insensitively, its
+    explicit ``{#id}``, or its GitHub-style slug, with or without a
+    leading emoji or symbol (``quick-start`` finds ``🚀 Quick Start``),
+    which a reader drops when typing.
     """
     wanted = heading.lower() if heading else None
     return [
         i
         for i, s in enumerate(index.doc_sections)
-        if s.path == doc
-        and (
-            wanted is None
-            or s.heading.lower() == wanted
-            or slug(s.heading) == wanted
-            or _LEADING_MARKS.sub("", s.heading).lower() == wanted
-        )
+        if s.path == doc and (wanted is None or wanted in _names(s))
     ]
+
+
+def _names(s: DocSection) -> set[str]:
+    """Every lowercase spelling a ``#heading`` target may give ``s``."""
+    bare = _LEADING_MARKS.sub("", s.heading)
+    return {
+        s.heading.lower(),
+        s.anchor.lower(),
+        slug(s.heading),
+        bare.lower(),
+        slug(bare),
+    } - {""}
 
 
 # --- docs --stale -----------------------------------------------------------

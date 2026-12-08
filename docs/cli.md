@@ -2112,17 +2112,29 @@ which read docs.
 dekko query docs MapIndex            # which sections name this symbol
 dekko query docs src/app/walker.py   # ...this file, or anything defined in it
 dekko query docs src/app/            # ...any file under this folder
+dekko query docs docs/guides/        # ...and, for docs in it, the sections outside it that link in
 dekko query docs docs/guide.md#setup # the sections of other docs that link to this heading
 dekko query refs README.md           # every code reference in a doc, by section
 dekko query refs README.md#install   # ...one section, by heading text or GitHub anchor
 dekko docs --stale                   # references that point at nothing now
 ```
 
-A `#heading` matches the heading text, its GitHub anchor, or the text
-after a leading emoji or symbol, so `#license` finds `📜 License`. A
-heading that matches nothing lists the doc's headings. A name with no
-extension that matches no symbol but is a doc's file name
-(`query docs CONTRIBUTING`) points at that doc.
+A `#heading` matches the heading text, its explicit `{#id}`, its
+GitHub anchor, or either of those after a leading emoji or symbol, so
+`#license` finds `📜 License` and `#quick-start` finds `🚀 Quick
+Start`. A heading that matches nothing lists the doc's headings. A
+name with no extension that matches no symbol but is a doc's file name
+(`query docs CONTRIBUTING`) points at that doc, and one that is a
+heading's text (`query docs "Quick Start"`) names the `doc#heading` to
+ask for. A bare name is a symbol first; when no symbol has it and it
+is a folder (`query docs src`), it answers as `src/`, and when a
+symbol does, the reply adds `also a folder: src/`.
+
+On a folder, `query docs` lists the sections that name a file under
+it, then the sections of docs outside the folder that link to a doc
+under it, each with the docs it links to; a header line counts those.
+Links between docs inside the folder are its own structure and are
+left out. `--json` puts the link rows under `linked_from`.
 
 Every match has a tier:
 

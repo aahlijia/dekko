@@ -31,6 +31,7 @@ from dekko.render.mapfile import (
 )
 from dekko.analysis import docs as docs_mod
 from dekko.core import languages
+from dekko.core.docs import DocSection
 from dekko.source import repo_path, unmapped_reason
 from dekko.core.model import (
     TYPE_KINDS,
@@ -4751,29 +4752,60 @@ def _docs_targets(
     index: MapIndex, target: str
 ) -> tuple[list[str] | None, str, int]:
     """``(targets, label, code)`` for a ``docs`` target: a file's path
-    and its symbols, or one symbol; ``None`` with the miss reported."""
+    and its symbols, one symbol, or a folder's code (``label`` ends in
+    ``/``; empty when it holds only docs); ``None`` with the miss
+    reported.
+
+    A bare name is a symbol first, so every answer that worked as a
+    symbol stays; it is read as a folder only when no symbol has it.
+    """
+    folder = repo_path(index.root_dir, target).rstrip("/")
     if ":" not in target and ("/" in target or languages.is_supported(target)):
-        folder = repo_path(index.root_dir, target).rstrip("/")
-        inside = _files_under(index, folder)
-        if inside:
-            targets = [
-                t for p in inside for t in docs_mod.file_targets(index, p)
-            ]
-            return targets, folder + "/", EXIT_OK
+        inside = _folder_targets(index, folder)
+        if inside is not None:
+            return inside, folder + "/", EXIT_OK
         path, code = _locate_file(index, target)
         if path is None:
             return None, target, code
         return docs_mod.file_targets(index, path), path, EXIT_OK
     sym, candidates = resolve_target(index, target)
+    inside = None if ":" in target else _folder_targets(index, folder)
+    if sym is None and not candidates and inside is not None:
+        return inside, folder + "/", EXIT_OK
     if sym is None:
         code = report_unresolved(target, candidates, index)
-        named = docs_mod.docs_named(index, target)
-        if code == EXIT_NOT_FOUND and named:
-            print(
-                f"  a doc has that name: {', '.join(named)}", file=sys.stderr
-            )
+        if code == EXIT_NOT_FOUND:
+            _doc_name_hints(index, target)
         return None, target, code
+    if inside is not None:
+        print(
+            f"  also a folder: {folder}/ (dekko query docs {folder}/)",
+            file=sys.stderr,
+        )
     return [sym.id], sym.id, EXIT_OK
+
+
+def _doc_name_hints(index: MapIndex, target: str) -> None:
+    """Point a missed symbol at the docs or headings it names."""
+    named = docs_mod.docs_named(index, target)
+    if named:
+        print(f"  a doc has that name: {', '.join(named)}", file=sys.stderr)
+    headed = docs_mod.headings_named(index, target)
+    if headed:
+        print(
+            f"  a doc heading has that text: {', '.join(headed)} "
+            "(a heading is DOC#HEADING)",
+            file=sys.stderr,
+        )
+
+
+def _folder_targets(index: MapIndex, folder: str) -> list[str] | None:
+    """The paths and symbols of the code under ``folder``, or ``None``
+    when it holds no mapped file and no indexed doc."""
+    inside = _files_under(index, folder)
+    if not inside and not _docs_under(index, folder):
+        return None
+    return [t for p in inside for t in docs_mod.file_targets(index, p)]
 
 
 def _files_under(index: MapIndex, folder: str) -> list[str]:
@@ -4786,6 +4818,40 @@ def _files_under(index: MapIndex, folder: str) -> list[str]:
     )
 
 
+def _docs_under(index: MapIndex, folder: str) -> list[str]:
+    """Indexed docs under ``folder``; none for the repo root."""
+    if folder in ("", "."):
+        return []
+    return [p for p in docs_mod.doc_paths(index) if p.startswith(folder + "/")]
+
+
+def _links_into(
+    index: MapIndex, folder: str
+) -> list[tuple[DocSection, list[str]]]:
+    """Sections outside ``folder`` that link to docs under it, each with
+    the docs (and ``#anchor``) it links to. Links from inside are the
+    folder's own structure and stay out."""
+    targets: dict[int, list[str]] = {}
+    for doc in _docs_under(index, folder):
+        for i in index.doc_edges_in.get(doc, []):
+            edge = index.doc_edges[i]
+            if index.doc_sections[edge.section].path.startswith(folder + "/"):
+                continue
+            anchor = edge.text.rpartition("#")[2] if "#" in edge.text else ""
+            name = f"{doc}#{anchor}" if anchor else doc
+            found = targets.setdefault(edge.section, [])
+            if name not in found:
+                found.append(name)
+    order = sorted(
+        targets,
+        key=lambda at: (
+            index.doc_sections[at].path,
+            index.doc_sections[at].line,
+        ),
+    )
+    return [(index.doc_sections[at], targets[at]) for at in order]
+
+
 def _run_docs(
     index: MapIndex,
     target: str,
@@ -4796,7 +4862,8 @@ def _run_docs(
     """Execute the docs action: the doc sections that name a target.
 
     A doc as the target lists the sections of other docs that link to
-    it instead.
+    it instead; a folder lists both, for the code and the docs under
+    it.
     """
     doc, _, heading = target.partition("#")
     found = _linked_docs(index, doc)
@@ -4815,17 +4882,62 @@ def _run_docs(
     targets, label, code = _docs_targets(index, target)
     if targets is None:
         return code, None
-    hits = docs_mod.sections_naming(index, targets)
+    hits = docs_mod.sections_naming(index, targets) if targets else []
+    is_folder = label.endswith("/")
+    n_docs = len(_docs_under(index, label.rstrip("/"))) if is_folder else 0
+    links = _links_into(index, label.rstrip("/")) if n_docs else []
     if as_json:
-        kept, meter = _fit_entries([_hit_json(h) for h in hits], budget, limit)
-        doc = {"action": "docs", "target": label, "sections": kept}
-        doc["meta"] = meter.as_dict()
-        print(json.dumps(doc, indent=2))
+        entries = [_hit_json(h) for h in hits] + [
+            {"path": s.path, "line": s.line, "heading": s.heading, "links": t}
+            for s, t in links
+        ]
+        kept, meter = _fit_entries(entries, budget, limit)
+        out = {
+            "action": "docs",
+            "target": label,
+            "sections": kept[: len(hits)],
+        }
+        if n_docs:
+            out["linked_from"] = kept[len(hits) :]
+        out["meta"] = meter.as_dict()
+        print(json.dumps(out, indent=2))
         return EXIT_OK, None
-    if not hits:
-        print(f"dekko: no doc section names '{label}'", file=sys.stderr)
+    if not hits and not links:
+        print(_no_docs_text(label, bool(targets), n_docs), file=sys.stderr)
         return EXIT_OK, None
-    return EXIT_OK, _emit_lines([_hit_row(h) for h in hits], budget, limit)
+    rows = [_hit_row(h) for h in hits] + [
+        f"{s.path}:{s.line}  {s.heading}  → {_shown(t)}" for s, t in links
+    ]
+    prefix = (
+        _links_header(label, len(links), n_docs, bool(hits)) if links else ""
+    )
+    return EXIT_OK, _emit_lines(rows, budget, limit, prefix=prefix)
+
+
+def _shown(names: list[str]) -> str:
+    """The first few link targets of a row, then a count; ``--json``
+    has them all, so a nav page's row stays one short line."""
+    more = len(names) - _REFS_CANDIDATES
+    head = ", ".join(names[:_REFS_CANDIDATES])
+    return f"{head}, +{more} more" if more > 0 else head
+
+
+def _links_header(label: str, n_links: int, n_docs: int, mixed: bool) -> str:
+    """The line that says what a folder's link rows are."""
+    one = n_links == 1
+    rows = "section outside it links" if one else "sections outside it link"
+    docs = "doc" if n_docs == 1 else "docs"
+    text = f"{label}: {n_links} {rows} into its {n_docs} {docs}"
+    return text + (" (the rows with →)" if mixed else "")
+
+
+def _no_docs_text(label: str, has_code: bool, n_docs: int) -> str:
+    """The reply when nothing names a target, saying what was looked at."""
+    if not n_docs:
+        return f"dekko: no doc section names '{label}'"
+    docs = "doc" if n_docs == 1 else "docs"
+    text = f"dekko: no doc outside '{label}' links into its {n_docs} {docs}"
+    return text + (", and no doc section names its code" if has_code else "")
 
 
 def _linked_docs(index: MapIndex, target: str) -> list[str]:

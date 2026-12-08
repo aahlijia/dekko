@@ -85,6 +85,18 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   6,197 docs), and a path outside the repository or with no indexed doc
   at or under it exits 3 with a message. `query refs` on a path outside
   the repository says so instead of guessing at unrelated docs.
+- **`query docs` answers on a folder of docs and on more headings.**
+  A folder holding only docs exited 3 (`holds no mapped files`); now
+  `query docs` on a folder also lists the sections of docs outside it
+  that link to docs under it, under a counting header, with `--json`
+  `linked_from` (zed `docs/src/ai/`: 34 sections into its 28 docs). A
+  bare folder name answers as the folder when no symbol has that name
+  (`query docs pkg` = `pkg/`), and a symbol that is also a folder's
+  name keeps its answer with an `also a folder:` note. A `#heading`
+  target now matches an explicit `{#id}` and the slug of a heading
+  after an emoji (`#quick-start` finds `🚀 Quick Start`), and a bare
+  heading's text given to `query docs` names the `doc#heading` to ask
+  for.
 
 ## [1.14.0] - 2026-12-08
 
