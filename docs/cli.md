@@ -2174,7 +2174,10 @@ removed function. Changelogs and release notes (`CHANGELOG*`,
 `RELEASE*`, `HISTORY*` and similar, or anything under a folder named
 that way, such as `Release notes/`) cite old paths on purpose, so they
 are skipped unless you pass `--all`. Pass paths to check only some
-docs: `dekko docs --stale docs/`.
+docs: `dekko docs --stale docs/`. A path is read as `outline` reads
+one (absolute, `./`, doubled slashes); a path outside the repository,
+or one with no indexed doc at or under it, exits 3, so a typo in a CI
+gate fails instead of passing on zero docs.
 
 The first line counts what was found:
 
@@ -2240,7 +2243,8 @@ run `git add -f .dekko/.staleignore` once.
 
 `docs --stale` exits 0 when nothing is stale and 1 when something is,
 even when a cap hides the rows, so it works as a CI check. It exits 2 when the map was built before
-docs were indexed and `--no-regen` kept it from rebuilding.
+docs were indexed and `--no-regen` kept it from rebuilding, and 3 when
+a path it was given is outside the repository or holds no indexed doc.
 
 ### Links between docs
 

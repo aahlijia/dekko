@@ -76,6 +76,15 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   explicit rev other than the map's commit, or more than 500 files
   moved since the map take the export as before; untracked docs don't
   count.
+- **`docs --stale PATH` no longer passes on a path that matches no
+  doc.** The path was compared as typed, so an absolute path, `.`,
+  `x//y` or `x/./y` matched nothing and printed `no stale references in
+  0 docs` with exit 0, as did a typo or a path outside the repository.
+  Paths are now read as `outline` reads them (obsidian-help:
+  `$PWD/pt` 0 docs -> 60 rows in 181 docs, `.` 0 docs -> 3,504 rows in
+  6,197 docs), and a path outside the repository or with no indexed doc
+  at or under it exits 3 with a message. `query refs` on a path outside
+  the repository says so instead of guessing at unrelated docs.
 
 ## [1.14.0] - 2026-12-08
 

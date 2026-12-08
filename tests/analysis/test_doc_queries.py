@@ -842,3 +842,45 @@ def test_refs_rows_name_two_candidates_and_count_the_rest() -> None:
     assert (
         query._candidates_text(["a", "b", "c", "d"]) == "? (a | b | +2 more)"
     )
+
+
+# --- doc command targets ----------------------------------------------------
+
+
+def test_stale_reads_a_path_as_outline_does(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for spelled in (str(repo / "docs") + "/", "docs//guide.rst", "./docs"):
+        code, out, _ = _run(
+            capsys, "docs", "--stale", spelled, "--root", str(repo)
+        )
+        assert code == 0
+        assert out == "dekko: no stale references in 1 doc\n", spelled
+
+
+def test_stale_on_a_path_with_no_doc_cannot_pass(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, err = _run(
+        capsys, "docs", "--stale", "dcos", "--root", str(repo)
+    )
+    assert (code, out) == (3, "")
+    assert "no indexed doc at or under 'dcos'" in err
+
+    code, out, err = _run(
+        capsys, "docs", "--stale", "/etc", "--root", str(repo)
+    )
+    assert (code, out) == (3, "")
+    assert "'/etc' is outside the repository" in err
+
+
+def test_refs_of_a_path_outside_the_repo_says_so(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, err = _run(
+        capsys, "query", "refs", "/etc/passwd", "--root", str(repo)
+    )
+
+    assert code == 3
+    assert "not an indexed doc (outside the repository at" in err
+    assert "did you mean" not in err

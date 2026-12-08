@@ -26,7 +26,7 @@ from dekko.core.docs import (
 from dekko.render.mapfile import MapIndex
 from dekko.storage.cache import CACHE_DIR, STALEIGNORE_FILE
 from dekko.textutil import fit_to_budget
-from dekko.source import repo_path
+from dekko.source import outside_root, repo_path
 
 _TIER_RANK = {EXTRACTED: 0, INFERRED: 1, AMBIGUOUS: 2}
 
@@ -195,6 +195,13 @@ def locate_doc(index: MapIndex, doc: str) -> tuple[str | None, int]:
         for path in matches:
             print(f"  {path}", file=sys.stderr)
         return None, EXIT_AMBIGUOUS
+    if index.root_dir and outside_root(repo_path(index.root_dir, doc)):
+        print(
+            f"dekko: '{doc}' is not an indexed doc (outside the repository "
+            f"at {index.root_dir})",
+            file=sys.stderr,
+        )
+        return None, EXIT_NOT_FOUND
     print(f"dekko: '{doc}' is not an indexed doc", file=sys.stderr)
     close = docs_named(index, doc) or difflib.get_close_matches(
         doc, doc_paths(index), n=3
@@ -313,9 +320,11 @@ def run_stale(
 
     Args:
         index: Loaded map index.
-        root: Repo root, for ``.dekko/.staleignore``.
-        paths: Only docs at or under these repo-relative paths; empty
-            for every doc.
+        root: Repo root, for ``.dekko/.staleignore`` and to read
+            ``paths``.
+        paths: Only docs at or under these paths (repo-relative,
+            absolute, or ``./`` from the working directory); empty for
+            every doc.
         include_all: Report release notes and silenced rows too;
             release notes cite removed names and old paths on purpose,
             so they are skipped by default.
@@ -327,17 +336,21 @@ def run_stale(
 
     Returns:
         0 when nothing is stale, 1 when something is, 2 when the map
-        predates the doc index or the silence list can't be read.
+        predates the doc index or the silence list can't be read, 3
+        when a path is outside the repo or holds no indexed doc.
     """
     if not index.has_doc_index:
         print(NO_DOC_INDEX, file=sys.stderr)
         return EXIT_CANNOT_TELL
+    scope = _stale_scope(index, root, paths)
+    if scope is None:
+        return EXIT_NOT_FOUND
     try:
         spec = walker.load_pathspec(root / CACHE_DIR / STALEIGNORE_FILE)
     except ValueError as exc:
         print(f"dekko: {_STALEIGNORE}: {exc}", file=sys.stderr)
         return EXIT_CANNOT_TELL
-    found = _select(index, paths, include_all, kinds, spec)
+    found = _select(index, scope, include_all, kinds, spec)
     if as_json:
         _print_stale_json(index, found, limit, budget)
     else:
@@ -381,12 +394,36 @@ def _select(
     return StaleRows(rows, len(docs), changelogs, silenced)
 
 
+def _stale_scope(
+    index: MapIndex, root: Path, paths: list[str]
+) -> list[str] | None:
+    """``paths`` as the map spells them, or ``None`` with the miss
+    reported: a path that matches no doc must not pass a CI gate as
+    "no stale references"."""
+    out = [repo_path(root, raw) for raw in paths]
+    known = doc_paths(index)
+    for raw, rel in zip(paths, out, strict=True):
+        if outside_root(rel):
+            print(
+                f"dekko: '{raw}' is outside the repository at {root}",
+                file=sys.stderr,
+            )
+            return None
+        if not any(_under(p, [rel]) for p in known):
+            print(
+                f"dekko: no indexed doc at or under '{raw}'", file=sys.stderr
+            )
+            return None
+
+    return out
+
+
 def _under(doc: str, paths: list[str]) -> bool:
+    """Whether ``doc`` is at or under one of ``paths`` (normalized)."""
     if not paths:
         return True
-    for raw in paths:
-        prefix = raw.removeprefix("./").rstrip("/")
-        if doc == prefix or doc.startswith(prefix + "/"):
+    for prefix in paths:
+        if prefix == "." or doc == prefix or doc.startswith(prefix + "/"):
             return True
 
     return False
