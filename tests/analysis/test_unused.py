@@ -1976,3 +1976,20 @@ def test_default_values_are_references(
     cli.main(["unused", "--root", str(root), "--kinds", "all", "--json"])
     flagged = {r["id"] for r in json.loads(capsys.readouterr().out)["results"]}
     assert flagged == {"a.ts::DEAD_TS"}
+
+
+def test_bash_function_run_by_trap_is_used(
+    make_mapped_repo: RepoFactory, capsys: pytest.CaptureFixture
+) -> None:
+    root = make_mapped_repo(
+        {
+            "b.sh": (
+                "cleanup() {\n  echo hi\n}\n"
+                "deadfn() {\n  echo no\n}\n"
+                "trap cleanup EXIT\n"
+            )
+        }
+    )
+    cli.main(["unused", "--root", str(root), "--json"])
+    flagged = {r["id"] for r in json.loads(capsys.readouterr().out)["results"]}
+    assert flagged == {"b.sh::deadfn"}

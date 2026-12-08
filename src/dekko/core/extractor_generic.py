@@ -752,6 +752,25 @@ class _Extractor:
             return
 
         self.calls.append((node, text, name, receiver))
+        if name == "trap" and node.type == "command":
+            self._trap_handler(node)
+
+    def _trap_handler(self, node: Node) -> None:
+        """``trap cleanup EXIT`` runs ``cleanup`` on the signal: a call.
+
+        Only a handler that is one function name (bare or in one layer
+        of matching quotes) is read; a command string (``trap "rm -f
+        $tmp" EXIT``) is not parsed.
+        """
+        args = node.children_by_field_name("argument")
+        if not args:
+            return
+
+        handler = _text(args[0])
+        if len(handler) >= 2 and handler[0] == handler[-1] in "'\"":
+            handler = handler[1:-1]
+        if _SHELL_FUNCTION_NAME.match(handler):
+            self.calls.append((node, handler, handler, None))
 
     def _callee_from_node(self, callee: Node) -> _Callee | None:
         spec = self.spec

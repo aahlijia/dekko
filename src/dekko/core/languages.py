@@ -1977,7 +1977,7 @@ _CPP_ATTRIBUTE_MACRO_VERSION = 3
 # Bump when the Tier-2 engine (``extractor_generic.py``) changes what
 # it yields for an unchanged row. The rows themselves are hashed below,
 # so editing one needs no bump.
-_TIER2_ENGINE_VERSION = 1
+_TIER2_ENGINE_VERSION = 2
 
 # Bump when ``extractor._imports_python`` changes how it turns a
 # module-level ``name = a.b`` into an import of ``a``'s source. The

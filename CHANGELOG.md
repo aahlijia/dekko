@@ -50,6 +50,11 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   imported module (`train.FLAGS`) and would land on a same-named
   function. `unused --kinds all` drops 16 rows on claude-code, 12 on
   cline and 18 on tensorflow, with no row joining.
+- **A bash function run by `trap` is called.** `trap cleanup EXIT` and
+  `trap "cleanup" INT` now record a call to `cleanup`, so it shows in
+  `query callers` and leaves `unused` (tensorflow: 3 rows). A handler
+  that is a command string (`trap 'rm -f "$tmp"' TERM`) is not parsed.
+  Cached bash files re-extract on the next `map`.
 
 ## [1.14.0] - 2026-12-08
 
