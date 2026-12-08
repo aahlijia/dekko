@@ -85,7 +85,8 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   `/etc/passwd`, `~/.ssh` or `../../x` used to say whether the path
   existed; it now says `outside the repository at <root>`, the same
   either way, and a symlink that leads out of the repo gets a plain
-  miss.
+  miss. On Windows a path like `/etc/passwd`, with no drive letter,
+  counts as outside too.
 - **Release-note folders count as changelogs.** A doc under a folder
   named like a changelog (`Release notes/v0.5.0.md`, `releases/2024.md`)
   is now skipped by `docs --stale` unless `--all` is given, and ranks

@@ -765,7 +765,7 @@ def test_refs_find_a_heading_by_its_text_after_an_emoji(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     (repo / "NOTES.md").write_text(
-        "# Notes\n\n## 📜 License\n\nSee `scan_tree`.\n"
+        "# Notes\n\n## 📜 License\n\nSee `scan_tree`.\n", encoding="utf-8"
     )
     assert cli.main(["map", str(repo), "--quiet"]) == 0
 

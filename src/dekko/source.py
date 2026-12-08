@@ -56,7 +56,7 @@ def repo_path(root: Path | None, text: str) -> str:
         cwd = Path.cwd().resolve()
         if cwd != root and cwd.is_relative_to(root):
             text = os.path.join(cwd, text)
-    if root is not None and os.path.isabs(text):
+    if root is not None and _is_abs(text):
         rel = _relative_to(root, text)
         if rel is None:
             return posixpath.normpath(text)
@@ -78,9 +78,18 @@ def _relative_to(root: Path, text: str) -> str | None:
     return None
 
 
+def _is_abs(text: str) -> bool:
+    """``os.path.isabs``, plus a rooted path with no drive on Windows.
+
+    Python 3.13 stopped calling ``/etc/passwd`` absolute on Windows; it
+    still names a place outside any repository there.
+    """
+    return os.path.isabs(text) or text.startswith(("/", "\\"))
+
+
 def outside_root(rel: str) -> bool:
     """Whether a ``repo_path`` result names a place outside the root."""
-    return os.path.isabs(rel) or rel == ".." or rel.startswith("../")
+    return _is_abs(rel) or rel == ".." or rel.startswith("../")
 
 
 def inside_root(root: Path, rel: str) -> bool:
