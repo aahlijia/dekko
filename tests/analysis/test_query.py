@@ -983,17 +983,12 @@ def test_not_found_lists_closest_matches(
     assert "b.py:1  helper(x: int) -> int" in err
 
 
-def test_not_found_ranks_namespace_missing_near_miss_first(
+def test_a_class_method_without_its_namespace_resolves(
     make_mapped_repo: RepoFactory, capsys: pytest.CaptureFixture
 ) -> None:
-    # On tensorflow, a C++ namespace-qualified target copied without its
-    # namespace prefix (``ClientSession.Run`` instead of the real
-    # ``tensorflow.ClientSession.Run``) used to rank unrelated
-    # same-bare-name (``Run``) candidates ahead of the real match
-    # purely by alphabetically-earliest path. File names are chosen so
-    # the unrelated candidates would have sorted first under the old
-    # pure-alphabetical ranking, proving the qualname-suffix near-miss
-    # tier now wins instead.
+    # A C++ qualname starts with its namespace, so ``ClientSession.Run``
+    # is the tail of ``tensorflow.ClientSession.Run``. The same-named
+    # ``CSession.Run`` and free ``Run`` don't end that way.
     root = make_mapped_repo(
         {
             "aaa_csession.cpp": (
@@ -1013,15 +1008,10 @@ def test_not_found_ranks_namespace_missing_near_miss_first(
     code = cli.main(
         ["query", "symbol", "ClientSession.Run", "--root", str(root)]
     )
-    assert code == 3
-    err = capsys.readouterr().err
-    assert "closest matches:" in err
-    lines = [
-        line
-        for line in err.splitlines()
-        if line.startswith("  ") and "Run" in line
-    ]
-    assert lines[0].startswith("  zzz_session.cpp:")
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "zzz_session.cpp" in out
+    assert "aaa_csession.cpp" not in out
 
 
 def test_not_found_with_no_close_names_stays_bare(

@@ -75,7 +75,9 @@ over ones that only share the bare name, so `ErrorPage.java:ErrorPage`
 is the class, not the class plus its constructors. A bare name shared
 only by one class and that class's own constructors resolves to the
 class, with a note on stderr (its callers are every construction).
-Other ambiguous names list their candidates instead of guessing;
+A `Class.method` (or `Class::method`) that is no symbol's whole
+qualname matches the qualnames it ends, whole segments only, so
+`Scope.ToGraph` finds C++'s `tensorflow.Scope.ToGraph`. Other ambiguous names list their candidates instead of guessing;
 `query --lang LANG` keeps only the LANG ones (`dekko query symbol main
 --lang go`), and a name with none in LANG says which languages it does
 have. A mistyped command (`dekko serach`) exits 2 with a suggestion.

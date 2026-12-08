@@ -221,6 +221,12 @@ def resolve_target(
     its own symbol, whatever the other readings of the string would
     match.
 
+    A ``Class.method`` (or ``Class::method``) that is no symbol's whole
+    qualname matches the qualnames it ends, segment for segment: C++
+    and Rust qualnames start with their namespace or module
+    (``tensorflow.Scope.ToGraph``), so the short form agents write
+    would otherwise find nothing.
+
     A bare name shared only by one type and that type's own
     constructors (Java's ``ErrorPage`` class and its three
     ``ErrorPage`` constructors) resolves to the type, with a note on
@@ -253,10 +259,35 @@ def resolve_target(
             match, candidates = _resolve_exact(index, variant)
             if candidates:
                 break
+    if not candidates:
+        match, candidates = _resolve_qualname_tail(index, target)
 
     if match is None:
         match = _type_over_own_constructors(index, target, candidates)
     return match, candidates
+
+
+def _resolve_qualname_tail(
+    index: MapIndex, target: str
+) -> tuple[Symbol | None, list[Symbol]]:
+    """The symbols whose qualname ends with dotted ``target``.
+
+    ``Scope.ToGraph`` matches ``tensorflow.Scope.ToGraph``, never
+    ``MyScope.ToGraph``. A target with a path (``:``) or no ``.``
+    isn't read this way.
+    """
+    dotted = target.replace("::", ".")
+    if ":" in dotted or "." not in dotted.strip("."):
+        return None, []
+
+    tail = "." + dotted.strip(".")
+    name = tail.rsplit(".", 1)[1]
+    candidates = [
+        s
+        for s in index.symbols_by_name.get(name, [])
+        if ("." + s.qualname).endswith(tail)
+    ]
+    return (candidates[0] if len(candidates) == 1 else None), candidates
 
 
 def constructors_of(index: MapIndex, cls: Symbol) -> list[Symbol]:
@@ -795,9 +826,10 @@ def _is_qualname_near_miss(qual: str, sym: Symbol) -> bool:
     True when the symbol's real qualname *is* the requested qualname,
     or ends with it after a ``.`` segment separator — the exact shape
     of a C++ "forgot the namespace" or a Rust/Java "forgot the outer
-    module" guess (e.g. ``ClientSession.Run``
-    failing to resolve when the real qualname is
-    ``tensorflow.ClientSession.Run``). Requiring a preceding ``.``
+    module" guess (e.g. ``session.cc:ClientSession.Run`` failing to
+    resolve when the real qualname is ``tensorflow.ClientSession.Run``;
+    without a path, ``resolve_target`` reads the tail itself). Requiring
+    a preceding ``.``
     (not a bare substring) avoids matching an unrelated qualname that
     merely ends with the same trailing characters. Only meaningful
     when ``qual`` itself has a container segment (a bare name has

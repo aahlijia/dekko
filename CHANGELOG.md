@@ -22,6 +22,16 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
 - **`diff`, `affected` and `workset` say how long a slow stale-map
   regen took**, as the read commands already did (`note: the stale map
   took N s to regenerate`).
+- **`query symbol Scope.ToGraph` finds a method whose qualname starts
+  with a namespace.** C++ qualnames carry their namespace
+  (`tensorflow.Scope.ToGraph`), so `Scope.ToGraph` and `Scope::ToGraph`
+  were neither a whole qualname nor a bare name and found nothing. A
+  `Class.method` that no qualname matches whole now matches the
+  qualnames it ends, whole segments only (`cope.ToGraph` still finds
+  nothing); several matches are listed as an ambiguous target. On
+  tensorflow, `Scope.ToGraph` and `Status.ok` resolve and
+  `Graph.AddNode` lists its two overloads. Ids, exact qualnames and
+  bare names resolve as before.
 - **A C++ `static` function, or one in an unnamed namespace, is no
   longer a candidate for calls in other files.** No other file can
   name such a function, yet a test file's `success()` helper tied

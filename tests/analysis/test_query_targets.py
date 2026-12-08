@@ -174,3 +174,54 @@ def test_lang_on_an_action_that_ignores_it_says_so(
         ["query", "file", "src/a.py", "--lang", "go", "--root", str(root)]
     )
     assert "--lang doesn't apply to 'file'" in capsys.readouterr().err
+
+
+NAMESPACED = {
+    "scope.h": (
+        "namespace tf {\n"
+        "class Scope {\n public:\n  int ToGraph();\n};\n"
+        "class MyScope {\n public:\n  int ToGraph();\n};\n"
+        "}\n"
+    ),
+    "scope.cc": (
+        '#include "scope.h"\n'
+        "namespace tf {\n"
+        "int Scope::ToGraph() { return 1; }\n"
+        "int MyScope::ToGraph() { return 2; }\n"
+        "}\n"
+    ),
+    "other.cc": (
+        "namespace xla {\n"
+        "class Scope {\n public:\n  int ToGraph() { return 3; }\n};\n"
+        "}\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("target", ["Scope.ToGraph", "Scope::ToGraph"])
+def test_a_class_method_finds_its_namespaced_qualnames(
+    make_mapped_repo: RepoFactory, target: str
+) -> None:
+    index = mapfile.load_map(make_mapped_repo(NAMESPACED))
+    assert index is not None
+    sym, candidates = query.resolve_target(index, target)
+    assert sym is None
+    assert {c.qualname for c in candidates} == {
+        "tf.Scope.ToGraph",
+        "xla.Scope.ToGraph",
+    }
+
+
+def test_a_namespaced_tail_and_an_exact_qualname_still_win(
+    make_mapped_repo: RepoFactory,
+) -> None:
+    index = mapfile.load_map(make_mapped_repo(NAMESPACED))
+    assert index is not None
+    sym, _ = query.resolve_target(index, "tf.Scope.ToGraph")
+    assert sym is not None
+    assert sym.id == "scope.cc::tf.Scope.ToGraph"
+    sym, _ = query.resolve_target(index, "xla::Scope::ToGraph")
+    assert sym is not None
+    assert sym.id == "other.cc::xla.Scope.ToGraph"
+    _, candidates = query.resolve_target(index, "cope.ToGraph")
+    assert candidates == []
