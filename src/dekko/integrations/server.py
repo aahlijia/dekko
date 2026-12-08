@@ -732,7 +732,7 @@ def tool_find_usages(ctx: Context, args: dict) -> str:
 
 
 def tool_find_type_usages(ctx: Context, args: dict) -> str:
-    """Symbols that use a type as a parameter or return type."""
+    """Signatures, fields and TS mentions that use a type."""
     index = _index_for(ctx, args)
     name = _require(args, "type")
     exact = _bool_arg(args, "exact", False)
@@ -1562,12 +1562,14 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "find_type_usages",
-        "description": "Every parameter or return annotation that "
-        "uses a type — 'what breaks if I change this struct/class's "
-        "shape', which the call graph can't answer since code can use "
-        "a type without calling it. Covers named functions/methods "
-        "plus TS callbacks and interface method signatures. Not "
-        "covered: fields, generic arguments, JSX.",
+        "description": "Every parameter, return or field annotation "
+        "that uses a type: 'what breaks if I change this "
+        "struct/class's shape', which the call graph can't answer "
+        "since code can use a type without calling it. Covers named "
+        "functions/methods, declared fields in every language, and in "
+        "TS callbacks, interface method signatures, variable "
+        "annotations, casts, aliases and generic arguments. Not "
+        "covered: JSX.",
         "inputSchema": {
             "type": "object",
             "properties": {

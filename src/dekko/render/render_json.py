@@ -3,7 +3,12 @@
 from dataclasses import asdict
 from datetime import datetime, timezone
 
-from dekko.render.mapfile import MAP_DOC_VERSION, _json_dumps, build_id_table
+from dekko.render.mapfile import (
+    MAP_DOC_VERSION,
+    _json_dumps,
+    build_id_table,
+    kept_type_uses,
+)
 from dekko.core.docs import DocIndex
 from dekko.core.model import CallGraph, FileMap, Symbol
 
@@ -214,12 +219,17 @@ def render_json(
             for r in graph.env_reads
         ],
         # Parameter/return annotations on function-shaped nodes that
-        # are not symbols (``model.TypeUse``). Rendered from the files,
+        # are not symbols, and TS type mentions that name a repo type
+        # (``model.TypeUse``); a null field is left out, the loader
+        # defaults it. Rendered from the files,
         # not the graph: nothing resolves them, and ``owner_id`` is a
         # plain string or ``null`` like ``env_reads``' ``caller_id``.
         # Additive and optional: no ``MAP_DOC_VERSION`` bump, old
         # readers ignore it, new readers tolerate its absence.
-        "type_uses": [asdict(t) for fm in files for t in fm.type_uses],
+        "type_uses": [
+            {k: v for k, v in asdict(t).items() if v is not None}
+            for t in kept_type_uses(files)
+        ],
         # Property reads grouped per reader and name (``model.
         # ReadSite``), interned like ``external`` since a reader id
         # repeats across many names. Additive and optional, same as

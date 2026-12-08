@@ -243,7 +243,7 @@ place of the slash commands (see
 | `query_symbol` | signature, doc, fan-in/out, notes, and the doc sections that name it. Given a doc path (`README.md`, `docs/setup.md#install`), the code that doc or section names, as `dekko query refs` |
 | `get_callers` / `get_callees` | callers/callees, with call sites. `get_callers` leaves out test-file callers unless you pass `include_tests: true` (the CLI's `query callers` includes them), and says how many it left out |
 | `find_usages` | calls into an external name: by function (`run`), import binding (`chalk`, `np`), or module (`numpy`, `node:path`), with a members histogram. Given a doc path (or `doc#heading`), the sections of other docs that link to it, as `dekko query docs` |
-| `find_type_usages` | functions/methods taking or returning a type |
+| `find_type_usages` | functions/methods taking or returning a type, fields typed with it, and TS annotations, casts and aliases naming it |
 | `get_supertypes` / `get_subtypes` | a type's extends/implements heritage, one hop or transitive. `get_subtypes` leaves out test-file subtypes the same way `get_callers` does |
 | `get_context_pack` | a symbol's neighborhood, budget-capped. Given a doc path, the code it names, the docs that link to it and the docs it links to |
 | `outline` | a file's structure without bodies, or a doc's heading tree with the code and doc links in each section |

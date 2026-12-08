@@ -585,7 +585,7 @@ def test_go_receiver_alone_does_not_make_a_type_used(
     assert "Config" not in names
 
 
-FIELD_ONLY_TYPE = {
+LITERAL_ONLY_TYPE = {
     "main.go": (
         "package main\n"
         "\n"
@@ -597,9 +597,10 @@ FIELD_ONLY_TYPE = {
         "\tLinks []Link\n"
         "}\n"
         "\n"
-        "func build() Page {\n"
+        "func build() {\n"
         '\tl := Link{URL: "x"}\n'
-        "\treturn Page{Links: []Link{l}}\n"
+        "\tp := Page{Links: []Link{l}}\n"
+        "\t_ = p\n"
         "}\n"
     ),
 }
@@ -608,10 +609,46 @@ FIELD_ONLY_TYPE = {
 def test_an_empty_type_answer_points_at_its_references(
     make_mapped_repo: RepoFactory, capsys: pytest.CaptureFixture
 ) -> None:
-    root = make_mapped_repo(FIELD_ONLY_TYPE)
-    code = cli.main(["query", "type", "Link", "--root", str(root)])
+    root = make_mapped_repo(LITERAL_ONLY_TYPE)
+    code = cli.main(["query", "type", "Page", "--root", str(root)])
     assert code == 3
     err = capsys.readouterr().err
-    assert "no results for type 'Link'" in err
-    assert "fields, locals and literals aren't recorded" in err
-    assert "'dekko query callers Link'" in err
+    assert "no results for type 'Page'" in err
+    assert "literals and constructions aren't recorded" in err
+    assert "'dekko query callers Page'" in err
+
+
+def test_a_field_type_is_a_type_usage_row(
+    make_mapped_repo: RepoFactory, capsys: pytest.CaptureFixture
+) -> None:
+    root = make_mapped_repo(LITERAL_ONLY_TYPE)
+    assert cli.main(["query", "type", "Link", "--root", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "main.go:8  field in Page  [field: Links]" in out
+
+
+TS_FIELDS_AND_MENTIONS = {
+    "app.ts": (
+        "export interface Cfg { n: number }\n"
+        "export interface Host { cfg: Cfg }\n"
+        "export function load(raw: unknown) {\n"
+        "  return raw as Cfg;\n"
+        "}\n"
+    ),
+}
+
+
+def test_type_lists_field_and_mention_rows(
+    make_mapped_repo: RepoFactory, capsys: pytest.CaptureFixture
+) -> None:
+    root = make_mapped_repo(TS_FIELDS_AND_MENTIONS)
+    assert cli.main(["query", "type", "Cfg", "--root", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "app.ts:2  field in Host  [field: cfg]" in out
+    assert "app.ts:4  as expression in load  [cast]" in out
+    capsys.readouterr()
+    code = cli.main(["query", "type", "Cfg", "--root", str(root), "--json"])
+    assert code == 0
+    results = json.loads(capsys.readouterr().out)["results"]
+    usages = {(r["usage"], r["line"]) for r in results}
+    assert usages == {("field", 2), ("cast", 4)}

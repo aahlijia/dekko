@@ -26,6 +26,7 @@ from dekko.classify import is_test_path
 from dekko.core.doc_edges import DocEdge, is_test_doc
 from dekko.core.docs import DocDangling, DocLink, DocSection
 from dekko.core.model import (
+    TYPE_KINDS,
     CallGraph,
     CatchSite,
     EnvRead,
@@ -2173,8 +2174,34 @@ def index_from_maps(
     _index_throws_catches(index, graph)
     _index_env_reads(index, graph)
     _index_reads(index, graph)
-    index.type_uses = [t for fm in files for t in fm.type_uses]
+    index.type_uses = kept_type_uses(files)
     return index
+
+
+_SIGNATURE_USAGES = frozenset({"param", "return"})
+_TYPE_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def kept_type_uses(files: list[FileMap]) -> list[TypeUse]:
+    """Every signature ``TypeUse``, and each mention naming a repo type.
+
+    A cast to ``string`` or an annotation naming only outside types
+    answers no question about this repo's types, and keeping them all
+    grows ``map.json`` by about a tenth on a large TS repo.
+    """
+    names = {
+        sym.name
+        for fm in files
+        for sym in fm.symbols
+        if sym.kind in TYPE_KINDS
+    }
+    return [
+        use
+        for fm in files
+        for use in fm.type_uses
+        if use.usage in _SIGNATURE_USAGES
+        or not names.isdisjoint(_TYPE_TOKEN.findall(use.type))
+    ]
 
 
 def _index_reads(index: MapIndex, graph: CallGraph) -> None:

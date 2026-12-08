@@ -138,6 +138,7 @@ def extract_file(root: Path, rel: str, spec: LanguageSpec) -> FileMap:
         _collect_cpp_decls(tree.root_node) if spec.name == "cpp" else []
     )
     type_uses = _collect_type_uses(spec, tree.root_node, rel, defs)
+    type_uses += _collect_type_mentions(spec, tree.root_node, rel, defs)
     submodules = (
         rust_cfg.collect_submodules(tree.root_node, rel)
         if spec.name == "rust"
@@ -6639,6 +6640,72 @@ def _collect_type_uses(
                     usage="return",
                     param_name=None,
                     type=returns,
+                )
+            )
+    return out
+
+
+# Alias bodies already recorded elsewhere: an object type's members are
+# the alias's fields, a function type's parameter list is a type use.
+_FIELD_OR_SIGNATURE_BODIES = frozenset({"object_type", "function_type"})
+
+# Nodes between a mentioned type and the construct that writes it; the
+# record's ``site`` is the first ancestor past them.
+_TYPE_MENTION_WRAPPERS = frozenset(
+    {
+        "type_annotation",
+        "type_arguments",
+        "generic_type",
+        "type_predicate",
+        "constraint",
+        "default_type",
+        "type_parameter",
+        "type_parameters",
+        "export_specifier",
+        "export_clause",
+        "mapped_type_clause",
+    }
+)
+
+
+def _collect_type_mentions(
+    spec: LanguageSpec,
+    root: Node,
+    rel: str,
+    defs: list[tuple[Node, Symbol]],
+) -> list[TypeUse]:
+    """Types written outside any signature or field, one record each.
+
+    ``spec.type_mention_query`` names each capture after the
+    ``TypeUse.usage`` it becomes (a variable annotation, a cast, an
+    alias body, ...). An alias whose body is an object or function type
+    records nothing: its members are already the alias's
+    ``Symbol.fields``, its parameters a ``_collect_type_uses`` record.
+    """
+    if spec.type_mention_query is None:
+        return []
+    spans = [(node.start_byte, node.end_byte, sym) for node, sym in defs]
+    out: list[TypeUse] = []
+    for _, caps in _run_query(spec.grammar, spec.type_mention_query, root):
+        for usage, nodes in caps.items():
+            node = nodes[0]
+            if usage == "alias" and node.type in _FIELD_OR_SIGNATURE_BODIES:
+                continue
+            site = node.parent
+            while site is not None and site.type in _TYPE_MENTION_WRAPPERS:
+                site = site.parent
+            if site is None or site.type == "ERROR":
+                continue
+            enclosing = _enclosing(spans, node.start_byte)
+            out.append(
+                TypeUse(
+                    owner_id=enclosing.id if enclosing else None,
+                    path=rel,
+                    line=node.start_point[0] + 1,
+                    site=site.type,
+                    usage=usage,
+                    param_name=None,
+                    type=_text(node),
                 )
             )
     return out

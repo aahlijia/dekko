@@ -175,18 +175,26 @@ same-named definitions the call matched. `--json` always carries
 
 `query type` covers parameter and return-type annotations at every
 function-shaped site: named functions and methods, and (TypeScript/TSX)
-the sites the map has no symbol for — a returned or callback arrow
+the sites the map has no symbol for: a returned or callback arrow
 function, a function-typed interface member, a `type Fn = (a: A) => B`
-alias, a method or overload signature, a class-field arrow. A site row
-prints its own file and line, what kind of site it is, and the
-enclosing definition (`app.ts:31  function type in Options  [param:
-config]`), or `(module level)` when there is none. It does not see
-struct/class **fields** typed with the target type, generic arguments,
-or JSX — those aren't function-shaped, so a clean result set from
-`query type` doesn't mean the type is otherwise unused. When it finds
-nothing but the type has callers or value references (built in a
-literal, stored in a field), the reply says so and points at `query
-callers <T>`.
+alias, a method or overload signature, a class-field arrow. It also
+lists every declared struct/class/interface **field** typed with the
+target, in every language (`main.go:8  field in Page  [field: Links]`;
+a type inferred from an initializer is not an annotation and is left
+out), and in TypeScript/TSX every other place a type is written: a
+variable annotation (`[annotation]`), an index signature or mapped
+type, a cast with `as`, `satisfies` or `<T>x` (`[cast]`), a type
+predicate `x is T` (`[predicate]`), a type alias body (`[alias]`), the
+type arguments of a call, `new` or heritage clause and a type
+parameter's constraint or default (`[generic]`), and a source-less
+`export type { T }` (`[export]`). A site row prints its own file and
+line, what kind of site it is, and the enclosing definition
+(`app.ts:31  function type in Options  [param: config]`), or `(module
+level)` when there is none. JSX and literals are not recorded, so a
+clean result set from `query type` doesn't mean the type is otherwise
+unused. When it finds nothing but the type has callers or value
+references (built in a literal or a construction), the reply says so
+and points at `query callers <T>`.
 Default matching is identifier-token based (`Config` matches
 `Optional[Config]`, `Vec<Config>`, `Config | None`, but not
 `ConfigManager`); pass `--exact` to match the stored type text
@@ -1203,8 +1211,9 @@ unchanged) controls which symbol kinds are scanned. `types` restricts the
 scan to classes/interfaces/enums/structs/records/traits/type-aliases
 (TS/TSX `type X = ...`) and additionally
 weighs heritage (`heritage_in` — implemented/extended by something else)
-and type-usage (used as a parameter/return type elsewhere, the same
-matching `query type` does) as evidence a type is alive — a called
+and type-usage (used as a parameter, return or field type elsewhere,
+or in TypeScript written anywhere `query type` lists, the same matching
+`query type` does) as evidence a type is alive: a called
 function's `calls_in`/`referenced_in` entry, which a type-definition
 rarely accumulates directly, isn't the only signal that matters for a
 type. `all` scans every symbol kind with every evidence source unioned
@@ -1212,10 +1221,11 @@ in, and shows a per-kind subtotal in its header
 (`dekko: 8 unused symbols (5 callables, 3 types)`); JSON output always
 carries a `"kind_totals"` field alongside `"results"`/`"meta"`. Type-mode
 inherits `unused`'s existing blind spots (dynamic dispatch/reflection,
-now also for types) plus `query type`'s own disclosed gap: a type used
-only as a struct/class **field**'s type — not a function parameter or
-return — is invisible to type-usage matching, since struct/class fields
-aren't extracted as their own symbols with a type. An exported/`pub`
+now also for types) plus `query type`'s own disclosed gaps (JSX, and
+outside TypeScript, a type written only in a local variable's
+annotation or a generic argument). A type's mention of its own name (a
+linked-list `next: Node` field, a recursive `type Json = string |
+Json[]`) is not evidence it is used. An exported/`pub`
 type with zero in-repo implementors or usages (a plausible public library
 surface) is still excluded via the same root check every other symbol
 kind already gets, not flagged as dead just because `--kinds` widened

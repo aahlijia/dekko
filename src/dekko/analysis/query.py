@@ -3121,29 +3121,32 @@ def _type_matches(type_text: str | None, needle: str, exact: bool) -> bool:
 
 @dataclass
 class TypeUsageRow:
-    """One type-usage hit: a param/return annotation naming the needle.
+    """One type-usage hit: an annotation naming the needle.
 
-    Two sources feed the same row. A symbol's own signature
+    Three sources feed the same row. A symbol's own signature
     (``Symbol.params``/``Symbol.returns``) gives ``site=None`` and the
-    symbol's path/line. A function-shaped node the map never named
-    (``model.TypeUse``: a callback or returned arrow, a function-typed
-    interface member, a method or overload signature) gives ``site``
+    symbol's path/line. A type's declared field (``Symbol.fields``)
+    gives ``usage="field"``, ``site="field"``, the field's line and
+    ``symbol`` set to the type. A ``model.TypeUse`` record (a callback
+    or returned arrow, a function-typed interface member, a method or
+    overload signature, or a TS mention such as a cast) gives ``site``
     set to that node's type, its own path/line, and ``symbol`` set to
     the innermost enclosing definition, or ``None`` at module level.
 
     Attributes:
-        symbol: The function/method whose signature matched, or the
-            enclosing definition of a site row (``None`` when the
-            site is module-level).
-        usage: ``"param"`` or ``"return"``.
-        param_name: The parameter's display name, ``None`` for a
-            return-type row.
+        symbol: The function/method whose signature matched, the type
+            declaring a matched field, or the enclosing definition of
+            a site row (``None`` when the site is module-level).
+        usage: ``"param"``, ``"return"``, ``"field"``, or a
+            ``TypeUse.usage`` (``"cast"``, ``"alias"``, ...).
+        param_name: The parameter's or field's name, ``None`` for any
+            other row.
         raw_type: The stored annotation text that matched.
         path: File of the hit.
         line: 1-based line of the hit.
-        site: ``None`` for a symbol's own signature; otherwise the
-            function-shaped node type (``"arrow_function"``,
-            ``"function_type"``, ...).
+        site: ``None`` for a symbol's own signature; otherwise
+            ``"field"`` or the ``TypeUse.site`` node type
+            (``"arrow_function"``, ``"as_expression"``, ...).
     """
 
     symbol: Symbol | None
@@ -3162,7 +3165,10 @@ def _site_label(site: str) -> str:
 
 def _type_usage_row(row: TypeUsageRow) -> str:
     """One text row for a type-usage hit."""
-    tag = f"[param: {row.param_name}]" if row.usage == "param" else "[return]"
+    if row.param_name is not None:
+        tag = f"[{row.usage}: {row.param_name}]"
+    else:
+        tag = f"[{row.usage}]"
     if row.site is None and row.symbol is not None:
         return f"{_sym_line(row.symbol)}  {tag}"
     where = (
@@ -3222,8 +3228,8 @@ def _run_type_not_found(index: MapIndex, needle: str) -> int:
     used = _type_reference_count(index, needle)
     if used:
         print(
-            "  fields, locals and literals aren't recorded as type uses "
-            f"(signatures only); 'dekko query callers {needle}' lists "
+            "  literals and constructions aren't recorded as type uses; "
+            f"'dekko query callers {needle}' lists "
             f"{used} caller(s) and reference(s)",
             file=sys.stderr,
         )
@@ -3254,10 +3260,11 @@ def type_usage_rows(
     ``extractor._collect_definitions``), and every ``index.type_uses``
     record, the annotations on function-shaped nodes that are not
     symbols (a callback or returned arrow function, a function-typed
-    interface member, a method/overload signature — see
-    ``model.TypeUse``). Still not covered: a struct/class field typed
-    with the target, a generic argument, JSX. Those are not
-    function-shaped and no record exists for them.
+    interface member, a method/overload signature, and in TS every
+    other place a type is written, see ``model.TypeUse``), and every
+    type's own declared (not inferred) ``fields[].type``. Still not
+    covered: JSX, and annotations outside TS that no signature or
+    field holds.
 
     Args:
         index: Loaded map index.
@@ -3290,6 +3297,23 @@ def type_usage_rows(
             )
             for p in sym.params
             if not p.receiver and _type_matches(p.type, needle, exact)
+        )
+    # A function-typed field whose parameters name the type is already
+    # a site row; list it once.
+    sites = {
+        (u.path, u.line)
+        for u in index.type_uses
+        if _type_matches(u.type, needle, exact)
+    }
+    for sym in index.symbols_by_id.values():
+        rows.extend(
+            TypeUsageRow(
+                sym, "field", f.name, f.type, sym.path, f.line, site="field"
+            )
+            for f in sym.fields
+            if not f.inferred
+            and (sym.path, f.line) not in sites
+            and _type_matches(f.type, needle, exact)
         )
     for use in index.type_uses:
         if not _type_matches(use.type, needle, exact):
@@ -3348,6 +3372,11 @@ def type_usage_name_index(index: MapIndex) -> frozenset[str]:
     """
     names: set[str] = set()
     for sym in index.symbols_by_id.values():
+        # A type's own fields naming the type (a linked-list node) are
+        # not a use from anywhere else.
+        for f in sym.fields:
+            if f.type and not f.inferred:
+                names.update(_foreign_tokens(f.type, sym))
         if sym.kind not in ("function", "method"):
             continue
         if sym.returns:
@@ -3356,8 +3385,17 @@ def type_usage_name_index(index: MapIndex) -> frozenset[str]:
             if p.type and not p.receiver:
                 names.update(_IDENT_RE.findall(p.type))
     for use in index.type_uses:
-        names.update(_IDENT_RE.findall(use.type))
+        owner = index.symbols_by_id.get(use.owner_id) if use.owner_id else None
+        names.update(_foreign_tokens(use.type, owner))
     return frozenset(names)
+
+
+def _foreign_tokens(text: str, owner: Symbol | None) -> set[str]:
+    """Identifier tokens of ``text``, less the owning type's own name."""
+    tokens = set(_IDENT_RE.findall(text))
+    if owner is not None and owner.kind in TYPE_KINDS:
+        tokens.discard(owner.name)
+    return tokens
 
 
 def _run_type_usage(

@@ -22,6 +22,25 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
 - **`diff`, `affected` and `workset` say how long a slow stale-map
   regen took**, as the read commands already did (`note: the stale map
   took N s to regenerate`).
+- **`unused` and `query type` see types written outside signatures.**
+  A type counted as used only when it appeared in a parameter or
+  return annotation, so `unused` listed live TypeScript types and
+  `query type` answered "no results" for them. Now TS/TSX records a
+  type written in a variable annotation, an index signature or mapped
+  type, a cast (`as`, `satisfies`, `<T>x`), a type predicate, an alias
+  body, the type arguments of a call, `new` or heritage clause, a type
+  parameter's constraint or default, and a source-less `export type {
+  T }`; and a type's declared field types count in every language (a
+  type used only as another type's field type is no longer listed by
+  `unused`). A type naming itself in its own fields or alias body is
+  still not evidence, so a dead `interface Node { next: Node }` stays
+  listed. `query type` rows read `[field: cfg]`, `[cast]`, `[alias]`,
+  and so on. `unused --kinds all` type rows on six real repos:
+  claude-code 364 -> 104, cline 457 -> 21, obsidian-help 7 -> 0,
+  tensorflow 2,284 -> 2,210 (C/C++ field types), zed 198 -> 106,
+  spring-boot 241 -> 235, with no row joining. Only mentions that name
+  a repo type are written to `map.json` (about +4.5% on the two large
+  TS repos).
 
 ## [1.14.0] - 2026-12-08
 

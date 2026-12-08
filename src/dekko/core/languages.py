@@ -194,6 +194,13 @@ class LanguageSpec:
             (see ``model.TypeUse``). ``None`` for languages whose
             parameter lists carry no annotations the read side could
             match (plain JS) or that have no measurement yet.
+        type_mention_query: Query capturing the types written outside
+            any signature or field, read by
+            ``extractor._collect_type_mentions`` into one ``TypeUse``
+            per capture. The capture name is the record's ``usage``
+            (``@annotation``, ``@cast``, ``@predicate``, ``@alias``,
+            ``@generic``, ``@export``). ``None`` for languages without
+            one.
         field_query: Query capturing each field a type declares, read
             by ``extractor._collect_fields`` into ``Symbol.fields``.
             Captures: ``@field`` (the declaration), ``@name``, and
@@ -223,6 +230,7 @@ class LanguageSpec:
     env_read_query: str | None = None
     type_alias_query: str | None = None
     type_use_query: str | None = None
+    type_mention_query: str | None = None
     field_query: str | None = None
     enum_variant_query: str | None = None
     binding_query: str | None = None
@@ -1232,6 +1240,44 @@ _TS_TYPE_USE_QUERY = """
 (formal_parameters) @params
 """
 
+# Types written outside a signature and outside a field: a variable's
+# annotation, an index signature or mapped type, a cast, a type
+# predicate, an alias body, the type arguments of a call, a
+# construction or a heritage clause, a type parameter's constraint or
+# default, and an ``export type { X }`` list of the file's own types
+# (a re-export ``from`` another module names a type this file doesn't
+# use). The capture name is the ``TypeUse.usage`` each becomes. ``as
+# const`` has one named child and so no type to capture. An alias
+# whose body is an object or function type is left to its fields or
+# its parameter list.
+_TS_TYPE_MENTION_QUERY = """
+(variable_declarator type: (type_annotation (_) @annotation))
+(index_signature type: (type_annotation (_) @annotation))
+(mapped_type_clause type: (_) @annotation)
+(as_expression (_) (_) @cast .)
+(satisfies_expression (_) (_) @cast .)
+(type_predicate type: (_) @predicate)
+(type_alias_declaration value: (_) @alias)
+(call_expression type_arguments: (type_arguments) @generic)
+(new_expression type_arguments: (type_arguments) @generic)
+(extends_clause type_arguments: (type_arguments) @generic)
+(extends_type_clause
+  type: (generic_type type_arguments: (type_arguments) @generic))
+(implements_clause
+  (generic_type type_arguments: (type_arguments) @generic))
+(constraint (_) @generic)
+(default_type (_) @generic)
+(export_statement
+  "type"
+  (export_clause (export_specifier name: (identifier) @export))
+  !source)
+"""
+
+# ``<T>value`` is a cast only in ``.ts``: TSX reads it as an element.
+_TS_TYPE_ASSERTION_MENTION = """
+(type_assertion (type_arguments) @cast)
+"""
+
 # TypeScript-only binding form, appended to ``JAVASCRIPT.import_query``
 # for the TS/TSX specs: a CommonJS require wearing a type assertion,
 # ``const { X } = require("./x") as typeof import("./x")``. claude-code
@@ -1282,6 +1328,7 @@ TYPESCRIPT = LanguageSpec(
     env_read_query=_JS_ENV_READ_QUERY,
     type_alias_query=_TS_TYPE_ALIAS_QUERY,
     type_use_query=_TS_TYPE_USE_QUERY,
+    type_mention_query=_TS_TYPE_MENTION_QUERY + _TS_TYPE_ASSERTION_MENTION,
     field_query=_TS_FIELD_QUERY,
 )
 
@@ -1307,6 +1354,7 @@ TSX = LanguageSpec(
     env_read_query=_JS_ENV_READ_QUERY,
     type_alias_query=_TS_TYPE_ALIAS_QUERY,
     type_use_query=_TS_TYPE_USE_QUERY,
+    type_mention_query=_TS_TYPE_MENTION_QUERY,
     field_query=_TS_FIELD_QUERY,
 )
 

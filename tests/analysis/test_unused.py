@@ -1845,3 +1845,59 @@ def test_unused_never_lists_a_cpp_alias(
     names = {s.qualname for s in unused.find_unused(idx, (), "all")}
     assert "Dead" in names
     assert "Nobody" not in names
+
+
+TS_TYPE_MENTIONS = {
+    "a.ts": (
+        "interface LocalT { a: number }\n"
+        "interface FieldT { b: number }\n"
+        "type CastT = { c: number };\n"
+        "interface PredT { d: number }\n"
+        "type Inner = { e: number };\n"
+        "type Outer = Inner & { f: number };\n"
+        "interface GenT { g: number }\n"
+        "type ExportedT = { h: number };\n"
+        "interface Dead { z: number }\n"
+        "interface SelfRef { next: SelfRef | null }\n"
+        "type Json = string | Json[];\n"
+        "class Holder { field: FieldT | undefined }\n"
+        "function isPred(x: unknown): x is PredT { return x !== null }\n"
+        "function run(backoff: unknown): Outer {\n"
+        "  const local: LocalT = { a: 1 };\n"
+        "  const c = backoff as unknown as CastT;\n"
+        "  const m = new Map<string, GenT>();\n"
+        "  isPred(c);\n"
+        "  new Holder();\n"
+        "  return { e: 1, f: 2 };\n"
+        "}\n"
+        "export type { ExportedT };\n"
+        "run();\n"
+    ),
+}
+
+
+def test_ts_types_written_outside_signatures_are_used(
+    make_mapped_repo: RepoFactory, capsys: pytest.CaptureFixture
+) -> None:
+    root = make_mapped_repo(TS_TYPE_MENTIONS)
+    cli.main(["unused", "--root", str(root), "--json"])
+    flagged = {r["id"] for r in json.loads(capsys.readouterr().out)["results"]}
+    assert flagged == {"a.ts::Dead", "a.ts::SelfRef", "a.ts::Json"}
+
+
+def test_a_type_used_only_as_a_field_type_is_used(
+    make_mapped_repo: RepoFactory, capsys: pytest.CaptureFixture
+) -> None:
+    root = make_mapped_repo(
+        {
+            "main.rs": (
+                "struct Handler { n: u8 }\n"
+                "struct Holder { handler: Handler }\n"
+                "struct Node { next: Option<Box<Node>> }\n"
+                "fn main() {}\n"
+            )
+        }
+    )
+    cli.main(["unused", "--root", str(root), "--kinds", "types", "--json"])
+    flagged = {r["id"] for r in json.loads(capsys.readouterr().out)["results"]}
+    assert flagged == {"main.rs::Holder", "main.rs::Node"}
