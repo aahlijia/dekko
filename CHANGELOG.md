@@ -9,6 +9,8 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-08
+
 ### Added
 - **`docs --stale` counts what it found and caps its listing.** The
   first line now gives the total, how many docs it covers and a count
