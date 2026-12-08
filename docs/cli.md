@@ -112,6 +112,12 @@ shouldn't spuriously flag every test in a file as impacted — but it's worth
 knowing before assuming a "no changes detected" result means the file itself
 is byte-identical to the compared rev.
 
+`diff`, `affected` and `workset` compare against git history, so they need
+a git work tree that tracks the mapped folder. Outside one, or in a folder
+its repository ignores (a nested checkout with a broken `.git`, say), they
+exit 2 with `dekko: <root> has no git history to compare against`. Such a
+map's `status` shows `commit no git`.
+
 `affected` reports test *files*: what a runner discovers by directory
 (`test/`, `tests/`, `__tests__/`, `spec/`, `specs/`, Maven's `src/test/`) or
 by filename (`test_*`, `*_test.*`, `*.test.*`, `*.spec.*`, `*Test.*`,

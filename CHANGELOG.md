@@ -9,6 +9,17 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
 
 ## [Unreleased]
 
+### Fixed
+- **A folder its repository ignores is mapped as having no git.** With
+  a `.git` git can't read, git answered for the parent repository:
+  `status` showed the parent's commit and `diff` failed with a
+  `not a gzip file` archive error. `diff`, `affected` and `workset` now
+  say the folder has no git history to compare against, the same as
+  outside any repository, instead of git's raw error.
+- **dekko's own `.dekko/` pages are never counted as skipped files.**
+  Without git, an oversized `MAP.md` page showed up as `skipped: too
+  large` and in the coverage note under every read.
+
 ## [1.14.0] - 2026-12-08
 
 ### Added

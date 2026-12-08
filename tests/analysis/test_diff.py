@@ -1075,3 +1075,23 @@ def test_diff_json_budget_carries_meta(
     assert doc["meta"]["total"] == 40
     assert doc["meta"]["returned"] == len(doc["added"])
     assert doc["meta"]["truncated_by"] == "budget"
+
+
+def test_diff_in_a_folder_its_parent_repo_ignores_says_so(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    parent = _repo(tmp_path, {".gitignore": "sub/\n", "p.py": "x = 1\n"})
+    sub = parent / "sub"
+    # An empty `.git` reads as no repository, so git answers for the
+    # parent.
+    (sub / ".git").mkdir(parents=True)
+    (sub / "a.py").write_text("def f() -> int:\n    return 1\n")
+    assert cli.main(["map", str(sub), "--quiet"]) == 0
+    (sub / "a.py").write_text("def f() -> int:\n    return 2\n")
+
+    # The parent's commits hold none of this folder's files.
+    assert mapfile.load_provenance(sub)["git_commit"] is None
+    assert cli.main(["diff", "--root", str(sub)]) == 2
+    err = capsys.readouterr().err
+    assert "has no git history to compare against" in err
+    assert "archive" not in err

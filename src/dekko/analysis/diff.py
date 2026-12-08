@@ -470,21 +470,6 @@ def old_snapshot(
     )
 
 
-def _is_git_repo(root: Path) -> bool:
-    """Whether ``root`` is inside a git work tree."""
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--git-dir"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-
-    return proc.returncode == 0
-
-
 def check_rev(root: Path, rev: str, hint: str = "") -> bool:
     """Whether an explicit ``rev`` resolves, saying why on stderr if not.
 
@@ -504,7 +489,7 @@ def check_rev(root: Path, rev: str, hint: str = "") -> bool:
     """
     if revcache.resolve_sha(root, rev) is not None:
         return True
-    if not _is_git_repo(root):
+    if not walker.git_owns(root):
         message = f"cannot resolve git rev '{rev}': not a git repository"
     else:
         message = f"unknown git rev '{rev}'"
@@ -602,9 +587,18 @@ def snapshot_pair(
             ``--no-regen`` path) leaves the map on disk untouched.
 
     Returns:
-        ``(old, new)``, or ``None`` when ``target_rev`` can't be
-        exported (the reason is printed to stderr first).
+        ``(old, new)``, or ``None`` when ``root`` has no git history
+        or ``target_rev`` can't be exported (the reason is printed to
+        stderr first).
     """
+    if not walker.git_owns(root):
+        print(
+            f"dekko: {root} has no git history to compare against "
+            "(not in a git work tree, or its repository ignores it)",
+            file=sys.stderr,
+        )
+        return None
+
     if current.fresh:
         _forget_new_side(root)
         if worktree_matches_rev(root, target_rev):

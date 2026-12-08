@@ -682,6 +682,8 @@ def compute_provenance(
 
 def _git_commit(root: Path) -> str | None:
     """Return the HEAD commit of the repo at root, or ``None``."""
+    if not walker.git_owns(root):
+        return None
     try:
         proc = subprocess.run(
             ["git", "-C", str(root), "rev-parse", "HEAD"],
