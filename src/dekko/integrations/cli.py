@@ -461,6 +461,19 @@ def _row_count(value: str) -> int:
     return _count_at_least(value, 0)
 
 
+def _stale_kinds(value: str) -> frozenset[str]:
+    """``docs --kind``: a comma list of ``docs_mod.STALE_KINDS``."""
+    kinds = search.parse_kinds(value) or frozenset()
+    unknown = sorted(kinds - set(docs_mod.STALE_KINDS))
+    if unknown or not kinds:
+        raise argparse.ArgumentTypeError(
+            f"invalid kind {', '.join(unknown) or value!r}: expected "
+            f"{', '.join(docs_mod.STALE_KINDS)}"
+        )
+
+    return kinds
+
+
 def _positive_count(value: str) -> int:
     """``trace --max-paths``: 1 or more, since zero paths answers no
     question and used to print a false "no call path"."""
@@ -570,9 +583,10 @@ def build_subcommand_parser() -> argparse.ArgumentParser:
         "ValueError), or (for env) a literal env-var name (e.g. "
         "DATABASE_URL); 'throws' takes a function/method symbol like "
         "callers/callees; 'cohesion' takes a file path like 'file'; "
-        "'docs' takes a symbol or a file path and lists the doc sections "
-        "that name it (given a doc, the sections of other docs that link "
-        "to it); 'refs' takes a doc path, optionally with "
+        "'docs' takes a symbol, a file or a folder and lists the doc "
+        "sections that name it (given a doc, or doc#heading, the sections "
+        "of other docs that link to it); 'refs' takes a doc path, "
+        "optionally with "
         "'#heading' (README.md#install), and lists the code it names. "
         "Append ':LINE' (file.py:Class.method:LINE) "
         "to pick one candidate out of an overload set the "
@@ -1465,15 +1479,39 @@ def build_subcommand_parser() -> argparse.ArgumentParser:
     p_docs.add_argument(
         "--stale",
         action="store_true",
-        help="list doc references to missing paths, lines past a "
-        "file's end, missing members of known types, and line links "
-        "whose symbol moved; exits 1 when any are found, 0 when clean",
+        help="list doc references to missing paths or docs, headings "
+        "no doc has, lines past a file's end, missing members of known "
+        "types, and line links whose symbol moved; exits 1 when any are "
+        "found, 0 when clean",
     )
     p_docs.add_argument(
         "--all",
         action="store_true",
         help="include changelogs and release notes, which cite removed "
-        "names on purpose and are skipped by default",
+        "names on purpose, and rows .dekko/.staleignore silences; both "
+        "are skipped by default",
+    )
+    p_docs.add_argument(
+        "--kind",
+        type=_stale_kinds,
+        default=None,
+        metavar="KIND[,KIND...]",
+        help="only these comma-separated reasons: "
+        f"{', '.join(docs_mod.STALE_KINDS)} (default: all)",
+    )
+    p_docs.add_argument(
+        "--limit",
+        type=_row_count,
+        default=None,
+        help="list at most N references (0: the counts only)",
+    )
+    p_docs.add_argument(
+        "--budget",
+        type=_token_budget,
+        default=None,
+        metavar="TOKENS",
+        help="approximate token cap on the listing (default: "
+        f"{docs_mod.STALE_BUDGET} for text, none for --json; 0 = no cap)",
     )
     _add_read_options(p_docs)
     p_docs.set_defaults(func=run_docs)
@@ -2578,47 +2616,6 @@ def run_install_target(args: argparse.Namespace) -> int:
     return target.uninstall(args)
 
 
-def _find_ancestor_map_root(path: Path) -> Path | None:
-    """Nearest ancestor directory (at or above ``path``) already
-    holding a ``.dekko/`` map, or ``None``.
-
-    Checks for an existing map *before* checking for a ``.git``
-    boundary at each level, not after -- the directory holding the map
-    is almost always also the git root (an ordinary top-level
-    ``dekko map .``), so checking ``.git`` first would immediately
-    short-circuit the walk right at the one directory this function
-    exists to find, defeating the check in the overwhelmingly common
-    case. A ``.git`` found at a level with no map of its own still
-    stops the walk (return ``None``) -- that boundary marks a distinct,
-    nested git repository (e.g. a submodule) between ``path`` and
-    whatever might be further up, not a subtree of the same repo.
-    Mapping a nested git repo as its own root is a legitimate,
-    intentional use case, not the footgun this function exists to
-    catch -- ``path`` itself is checked first (not just its ancestors)
-    so that mapping a submodule directory directly is never flagged,
-    regardless of what sits above it, and a directory that already has
-    its own map is never reported as its own "ancestor" (re-mapping a
-    directory in place is not the orphan-root surprise). A submodule's
-    ``.git`` is often a file (pointing at ``.git/modules/<name>``)
-    rather than a directory in modern git -- ``Path.exists()`` is true
-    for either, so no special-casing needed.
-    """
-    target = path.resolve()
-    current = target
-    while True:
-        has_map = (current / ".dekko" / "map.json").exists() or (
-            current / ".dekko" / "provenance.json"
-        ).exists()
-        if has_map:
-            return current if current != target else None
-        if (current / ".git").exists():
-            return None
-        parent = current.parent
-        if parent == current:
-            return None
-        current = parent
-
-
 def _reject_orphan_root(
     directory: str, subpath: str | None, force_new_root: bool
 ) -> int | None:
@@ -2654,7 +2651,7 @@ def _reject_orphan_root(
     if subpath is not None or directory == "." or force_new_root:
         return None
     resolved = Path(directory).resolve()
-    ancestor = _find_ancestor_map_root(resolved)
+    ancestor = repo_ops.ancestor_map_root(resolved)
     if ancestor is None:
         return None
     rel = resolved.relative_to(ancestor)
@@ -2946,8 +2943,12 @@ def run_docs(args: argparse.Namespace) -> int:
         return docs_mod.EXIT_CANNOT_TELL
     return docs_mod.run_stale(
         index,
+        Path(args.root).resolve(),
         args.paths,
-        include_changelogs=args.all,
+        include_all=args.all,
+        kinds=args.kind,
+        limit=args.limit,
+        budget=args.budget,
         as_json=args.as_json,
     )
 
@@ -3778,6 +3779,37 @@ def _discard_stdout() -> None:
         return
 
 
+# Commands whose ``--root`` names a project to configure, not a map.
+_SETUP_COMMANDS = frozenset({"install", "uninstall", "hooks"})
+
+
+def _settle_root(args: argparse.Namespace, command: str) -> int | None:
+    """Check ``--root`` once, and lift a subdirectory to its repo's map.
+
+    A read from a subdirectory of a mapped repo used to build a second
+    map inside that subdirectory, which then answered for a fraction of
+    the code. A directory with its own map, or with its own ``.git``,
+    is still a root of its own.
+
+    Returns:
+        ``2`` with the reason printed when ``--root`` is not a
+        directory; ``None`` to go on.
+    """
+    root = getattr(args, "root", None)
+    if not isinstance(root, str) or not root:
+        return None
+    path = Path(root)
+    if not path.is_dir():
+        what = "is not a directory" if path.exists() else "does not exist"
+        print(f"dekko: root '{root}' {what}", file=sys.stderr)
+        return 2
+    if command not in _SETUP_COMMANDS:
+        found = repo_ops.ancestor_map_root(path.resolve())
+        if found is not None:
+            args.root = str(found)
+    return None
+
+
 def _main(argv: list[str] | None) -> int:
     """``main``'s dispatch, outside the closed-pipe guard."""
     args_list = list(sys.argv[1:] if argv is None else argv)
@@ -3788,6 +3820,9 @@ def _main(argv: list[str] | None) -> int:
 
     if args_list and args_list[0] in SUBCOMMANDS:
         args = build_subcommand_parser().parse_args(args_list)
+        code = _settle_root(args, args_list[0])
+        if code is not None:
+            return code
         if not no_daemon:
             try:
                 routed = daemon_mod.try_daemon(

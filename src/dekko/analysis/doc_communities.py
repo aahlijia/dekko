@@ -38,7 +38,10 @@ def describe(index: MapIndex, *, tests: bool = False) -> comm.Report:
     )
     groups = [g for g in stored if len(g) >= comm._MIN_FILES]
     labels = comm.label_groups(
-        groups, [_by_links(graph, g) for g in groups], nodes
+        groups,
+        [_by_links(graph, g) for g in groups],
+        nodes,
+        [comm._inside_weight(g, edges) for g in groups],
     )
     listed = [
         comm.Community(
@@ -142,7 +145,13 @@ def _block(c: comm.Community) -> str:
 
 def _community_json(c: comm.Community) -> dict:
     doc = asdict(c)
-    for unused in ("symbols", "key_symbols", "spans"):
+    for unused in (
+        "symbols",
+        "key_symbols",
+        "spans",
+        "spans_in",
+        "span_files",
+    ):
         del doc[unused]
     return doc
 
@@ -195,7 +204,7 @@ def _target_text(
             )
         return f"{path} is a table of contents, left out of doc communities"
     if cid is None:
-        why = "small group" if links else "unconnected"
+        why = comm.unlisted_why(report, path)
         lines = [f"{path} is in no listed community ({why})"]
     else:
         lines = [f"{path} is in:", _block(by_id[cid])]

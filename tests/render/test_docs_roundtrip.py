@@ -11,13 +11,13 @@ from dekko.core.resolver import resolve
 from dekko.render.mapfile import load_map
 
 SOURCES = {
-    "src/app/walker.py": "def discover(root):\n    return root\n",
+    "src/app/walker.py": "def discover_files(root):\n    return root\n",
     "src/app/index.py": (
         "class MapIndex:\n    def load(self):\n        return 1\n"
     ),
     "tests/test_walker.py": "def test_discover():\n    assert True\n",
     "README.md": (
-        "# App\n\nUse `MapIndex.load` and `discover`.\n\n"
+        "# App\n\nUse `MapIndex.load` and `discover_files`.\n\n"
         "## Layout\n\nSee [walker](src/app/walker.py#L1).\n"
         "Old: [gone](src/app/gone.py).\n"
     ),
@@ -39,7 +39,7 @@ def test_map_writes_and_loads_the_doc_index(
     assert ("README.md", "Layout") in headings
     targets = {link.target for link in index.doc_links}
     assert "src/app/index.py::MapIndex.load" in targets
-    assert "src/app/walker.py::discover" in targets
+    assert "src/app/walker.py::discover_files" in targets
     assert [d.text for d in index.doc_dangling] == ["src/app/gone.py"]
 
 
@@ -50,9 +50,9 @@ def test_links_are_looked_up_by_target_and_by_doc(
 
     index = load_map(root)
 
-    by_target = index.doc_links_by_target["src/app/walker.py::discover"]
+    by_target = index.doc_links_by_target["src/app/walker.py::discover_files"]
     assert {index.doc_links[i].text for i in by_target} == {
-        "discover",
+        "discover_files",
         "src/app/walker.py:1",
     }
     readme = {

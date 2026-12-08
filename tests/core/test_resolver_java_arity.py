@@ -158,14 +158,30 @@ def test_one_class_overloads_none_fits_is_external(tmp_path: Path) -> None:
     assert not _rows(graph, "m")
 
 
-def test_one_class_overloads_of_one_count_stay_ambiguous(
+def test_one_class_overloads_of_one_count_split_by_a_literal(
     tmp_path: Path,
 ) -> None:
-    """Argument types would tell ``s(int)`` from ``s(String)``; dekko
-    reads counts only."""
+    """``1`` can't be a ``String``, so ``t.s(1)`` is ``s(int)``."""
     graph = _graph(
         tmp_path,
         {f"{_MAIN}/Tool.java": _TOOL, f"{_MAIN}/User.java": _user("t.s(1);")},
+    )
+    tool = f"{_MAIN}/Tool.java::Tool"
+    assert (f"{_MAIN}/User.java::User.go", f"{tool}.s") in _edges(graph)
+    assert _rows(graph, "s") == []
+
+
+def test_one_class_overloads_of_one_count_stay_ambiguous(
+    tmp_path: Path,
+) -> None:
+    """A call result's type isn't read, so ``s(int)`` and ``s(String)``
+    both fit ``t.s(make())``."""
+    graph = _graph(
+        tmp_path,
+        {
+            f"{_MAIN}/Tool.java": _TOOL,
+            f"{_MAIN}/User.java": _user("t.s(make());"),
+        },
     )
     tool = f"{_MAIN}/Tool.java::Tool"
     assert _rows(graph, "s") == [[f"{tool}.s", f"{tool}.s#2"]]

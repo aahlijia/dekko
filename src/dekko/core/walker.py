@@ -133,7 +133,7 @@ def _git_files(root: Path) -> list[str] | None:
     return [p for p in proc.stdout.split("\0") if p]
 
 
-def _load_pathspec(path: Path) -> pathspec.PathSpec | None:
+def load_pathspec(path: Path) -> pathspec.PathSpec | None:
     """Build a ``gitwildmatch`` ``PathSpec`` from a file, or ``None``.
 
     Args:
@@ -170,7 +170,7 @@ def _load_dekkoignore(root: Path) -> pathspec.PathSpec | None:
     # import. By call time, both modules are fully initialized.
     from dekko.storage.cache import CACHE_DIR, DEKKOIGNORE_FILE
 
-    return _load_pathspec(root / CACHE_DIR / DEKKOIGNORE_FILE)
+    return load_pathspec(root / CACHE_DIR / DEKKOIGNORE_FILE)
 
 
 def _walk_files(root: Path) -> list[str]:
@@ -186,7 +186,7 @@ def _walk_files(root: Path) -> list[str]:
     handling exists to fix, for any repo without a ``.git/`` (the
     ``_git_files`` path has no equivalent pruning step to begin with).
     """
-    spec = _load_pathspec(root / ".gitignore")
+    spec = load_pathspec(root / ".gitignore")
     found: list[str] = []
     for dirpath, dirnames, filenames in os.walk(root):
         rel_dir = Path(dirpath).relative_to(root).as_posix()
@@ -212,7 +212,10 @@ def list_files(root: Path) -> list[str]:
     ``discover`` and ``discover_docs``, so the repo is listed once.
     """
     found = _git_files(root)
-    return found if found is not None else _walk_files(root)
+    # Git lists nothing for a folder its parent repository ignores (or
+    # one whose own ``.git`` git can't read); the folder was asked for
+    # by name, so walk it instead.
+    return found or _walk_files(root)
 
 
 def _join(rel_dir: str, name: str) -> str:
@@ -268,7 +271,11 @@ def _vendored_dir_hit(rel: str) -> str | None:
     return None
 
 
-def find_config_files(root: Path, basenames: frozenset[str]) -> list[str]:
+def find_config_files(
+    root: Path,
+    basenames: frozenset[str],
+    patterns: tuple[str, ...] = (),
+) -> list[str]:
     """Find repo-relative config files matching ``basenames`` anywhere
     in the tree, reusing ``discover()``'s own exclude-aware file
     enumeration rather than a second filesystem walk with its own
@@ -290,6 +297,8 @@ def find_config_files(root: Path, basenames: frozenset[str]) -> list[str]:
         basenames: Exact filenames to match (e.g. ``{"tsconfig.json",
             "jsconfig.json"}``) -- matched against each candidate's
             final path segment only, not a glob pattern.
+        patterns: Basename glob patterns (``tsconfig*.json``) that
+            also match.
 
     Returns:
         Sorted repo-relative POSIX paths of every matching file outside
@@ -300,7 +309,7 @@ def find_config_files(root: Path, basenames: frozenset[str]) -> list[str]:
     found: list[str] = []
     for rel in candidates:
         name = rel.rsplit("/", 1)[-1]
-        if name not in basenames:
+        if name not in basenames and not _matches_any(rel, patterns):
             continue
         if _in_noise_dir(rel) or _vendored_dir_hit(rel):
             continue
@@ -586,6 +595,12 @@ def _classify(
     if verdict != "ok":
         return verdict
     if not languages.is_supported(rel):
+        if rel.lower().endswith(DOC_EXTENSIONS) and not _within_size(
+            root / rel, max_file_size
+        ):
+            # Docs are indexed beside code, so a doc the size cap drops
+            # is reported with the code the cap drops.
+            return "too large"
         return _unindexed_verdict(rel)
     return _size_and_content_gate(
         root, rel, max_file_size, known_stat=known_stat, stat_out=stat_out

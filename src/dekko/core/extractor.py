@@ -2,6 +2,7 @@
 
 import bisect
 import re
+from collections.abc import Iterable
 from functools import lru_cache, partial
 from pathlib import Path
 from typing import Callable, NamedTuple
@@ -103,6 +104,8 @@ def extract_file(root: Path, rel: str, spec: LanguageSpec) -> FileMap:
         return FileMap(path=rel, language=spec.name, error=str(exc))
 
     defs = _collect_definitions(spec, tree.root_node, rel)
+    if spec.name in _JS_FAMILY_SPECS:
+        _mark_js_function_scopes(spec, defs)
     _collect_fields(spec, tree.root_node, rel, defs)
     import_matches = _import_matches(spec, tree.root_node)
     bindings = _local_bindings(
@@ -813,7 +816,8 @@ def _jvm_visibility(language: str, def_node: Node) -> str | None:
     gets ``None``. A record's header, standing for its implicit
     canonical constructor, has the record's own access (JLS 8.10.4).
     Kotlin: ``"private"`` when the declaration or any enclosing class
-    or object is ``private``.
+    or object is ``private``. TypeScript: ``"private"`` for a method
+    marked ``private`` (an ES ``#name`` is its own symbol name instead).
 
     Args:
         language: The file's language name.
@@ -830,7 +834,17 @@ def _jvm_visibility(language: str, def_node: Node) -> str | None:
         return access if access in ("private", "package") else None
     if language == "kotlin" and def_node.type in _KOTLIN_VISIBILITY_MEMBERS:
         return "private" if _kotlin_private_scope(def_node) else None
+    if language in ("typescript", "tsx") and _ts_private_method(def_node):
+        return "private"
     return None
+
+
+def _ts_private_method(def_node: Node) -> bool:
+    """Whether a TS method carries the ``private`` modifier."""
+    return def_node.type == "method_definition" and any(
+        c.type == "accessibility_modifier" and _text(c) == "private"
+        for c in def_node.children
+    )
 
 
 def _java_effective_access(def_node: Node) -> str | None:
@@ -1083,6 +1097,12 @@ def _modifiers_keyword(def_node: Node, keyword: str) -> bool:
     return any(child.type == keyword for child in modifiers.children)
 
 
+# C++ container names written as a ``::`` path, read as one segment each.
+_CPP_PATH_NAMES = frozenset(
+    {"qualified_identifier", "nested_namespace_specifier"}
+)
+
+
 def _qualify(spec: LanguageSpec, def_node: Node) -> tuple[list[str], bool]:
     """Collect container names above a definition, outermost first.
 
@@ -1114,8 +1134,13 @@ def _qualify(spec: LanguageSpec, def_node: Node) -> tuple[list[str], bool]:
             name_node = node.child_by_field_name(name_field)
 
             if name_node is not None:
-                name_text = _strip_generics(_text(name_node))
-                containers.append(name_text)
+                if name_node.type in _CPP_PATH_NAMES:
+                    # ``class Op::Dataset {..}`` or ``namespace a::b {..}``:
+                    # one segment per scope, innermost first like the rest
+                    # of the climb.
+                    containers.extend(reversed(_cpp_decl_path(name_node)))
+                else:
+                    containers.append(_strip_generics(_text(name_node)))
 
                 if node.type in spec.method_containers:
                     is_method = True
@@ -1800,7 +1825,11 @@ def _collect_calls(
     calls: list[RawCall] = []
     # Pattern variable names per Java function (``_java_pattern_names``).
     patterns: dict[int, frozenset[str]] = {}
-    cpp_locals = _CppLocals(spec, root)
+    local_types = (
+        _JsLocals(spec, root, bindings, defs)
+        if spec.name in _JS_FAMILY_SPECS
+        else _CppLocals(spec, root)
+    )
     for _, caps in _run_query(spec.grammar, spec.call_query, root):
         callee = _one(caps, "callee")
         if callee is None:
@@ -1823,11 +1852,11 @@ def _collect_calls(
         if call is None:
             continue
         _tag_bound(spec, call, callee, bindings)
-        _tag_call_scope(spec, call, callee, cpp_locals, patterns)
+        _tag_call_scope(spec, call, callee, local_types, patterns)
         if (
             spec.name == "java"
             and call_node is not None
-            and call_node.type == "object_creation_expression"
+            and (call_node.type in _JAVA_KINDED_CALLS)
         ):
             call.arg_kinds = _java_arg_kinds(args_node, patterns)
         calls.append(call)
@@ -1944,7 +1973,7 @@ def _tag_call_scope(
     spec: LanguageSpec,
     call: RawCall,
     node: Node,
-    cpp_locals: "_CppLocals",
+    local_types: "_CppLocals | _JsLocals",
     patterns: dict[int, frozenset[str]],
 ) -> None:
     """Set what a call's language reads off the scope it sits in.
@@ -1952,14 +1981,111 @@ def _tag_call_scope(
     Java: whether it is inside an anonymous class body
     (``RawCall.anonymous``), and the declared type of a receiver that
     is a parameter or a local (``RawCall.receiver_type``). C++: the
-    declared type of a local receiver head.
+    declared type of a local receiver head. JS/TS: the declared type
+    of a local or module-level receiver head.
     """
     if spec.name == "java":
         call.anonymous = _java_in_anonymous_body(node)
         call.receiver_type = _java_receiver_type(call, node, patterns)
         call.receiver_init = _java_receiver_init(call, node)
     elif spec.name == "cpp" and call.bound == "local" and call.receiver:
-        call.receiver_type = cpp_locals.receiver_type(call, node)
+        call.receiver_type = local_types.receiver_type(call, node)
+    elif (
+        spec.name in _JS_FAMILY_SPECS
+        and call.bound in ("local", None)
+        and call.receiver
+    ):
+        call.receiver_type = local_types.receiver_type(call, node)
+    elif spec.name == "rust" and node.type == "field_expression":
+        call.receiver_type = _rust_number_type(
+            node.child_by_field_name("value")
+        )
+
+
+# Rust's primitive number types, the only types an ``as`` cast to a
+# number can produce.
+_RUST_NUMBER_TYPES = frozenset(
+    {
+        "f32",
+        "f64",
+        "i8",
+        "i16",
+        "i32",
+        "i64",
+        "i128",
+        "isize",
+        "u8",
+        "u16",
+        "u32",
+        "u64",
+        "u128",
+        "usize",
+    }
+)
+_RUST_NUMBER_LITERALS = frozenset({"float_literal", "integer_literal"})
+_RUST_NUMBER_SUFFIX = re.compile(r"(?:[iu](?:8|16|32|64|128|size)|f32|f64)$")
+
+
+def _rust_literal_type(node: Node) -> str | None:
+    """The primitive a Rust number literal is: its suffix, else ``f64``
+    for a float and ``i32`` for an integer (Rust's defaults)."""
+    if node.type not in _RUST_NUMBER_LITERALS:
+        return None
+    suffix = _RUST_NUMBER_SUFFIX.search(_text(node))
+    if suffix is not None:
+        return suffix.group(0)
+
+    return "f64" if node.type == "float_literal" else "i32"
+
+
+def _rust_number_type(node: Node | None) -> str | None:
+    """The primitive number a Rust expression visibly is, or ``None``.
+
+    A literal, an ``as`` cast to a number, and parentheses or a unary
+    ``-`` around one. Arithmetic is read by ``_rust_arith_number_type``.
+    """
+    if node is None:
+        return None
+    if node.type in _RUST_NUMBER_LITERALS:
+        return _rust_literal_type(node)
+    if node.type == "type_cast_expression":
+        cast = node.child_by_field_name("type")
+        text = _text(cast) if cast is not None else ""
+        return text if text in _RUST_NUMBER_TYPES else None
+    if node.type == "parenthesized_expression":
+        inner = node.named_children
+        return _rust_number_type(inner[0]) if len(inner) == 1 else None
+    if node.type == "unary_expression" and node.children[0].type == "-":
+        return _rust_number_type(node.named_children[0])
+    if node.type == "binary_expression":
+        return _rust_arith_number_type(node)
+
+    return None
+
+
+def _rust_arith_number_type(node: Node) -> str | None:
+    """The primitive number a Rust ``a op b`` visibly is, or ``None``.
+
+    ``+``/``-`` with a number on the left, or a float literal on the
+    right; ``*``, ``/``, ``%`` with numbers on both sides. An integer
+    literal on the right of ``+``/``-`` is no evidence (``impl
+    Add<usize> for Offset`` is common), nor is one number beside ``*``
+    or ``/`` (``impl Mul<f32> for Pixels``). A repo type with ``impl
+    Sub<f64> for T`` would read as a number after ``t - 1.0``.
+    """
+    op = node.child_by_field_name("operator")
+    left = _rust_number_type(node.child_by_field_name("left"))
+    right = node.child_by_field_name("right")
+    if op is None or right is None:
+        return None
+    if op.type in ("+", "-"):
+        if left is not None or right.type != "float_literal":
+            return left
+        return _rust_literal_type(right)
+    if op.type in ("*", "/", "%") and _rust_number_type(right) is not None:
+        return left
+
+    return None
 
 
 def _java_receiver_type(
@@ -2094,6 +2220,252 @@ class _CppLocals:
             self._table = _cpp_local_types(self._spec, self._root)
 
         return _cpp_receiver_type(self._table, call, node)
+
+
+# The JS/TS definitions a lexical scope binds by name.
+_JS_SCOPED_DEFS = frozenset(
+    {
+        "function_declaration",
+        "generator_function_declaration",
+        "variable_declarator",
+    }
+)
+
+
+def _mark_js_function_scopes(
+    spec: LanguageSpec, defs: list[tuple[Node, Symbol]]
+) -> None:
+    """Set ``Symbol.scope`` on each nested JS/TS function (see there)."""
+    scopes = spec.binding_function_scopes + spec.binding_block_scopes
+    for node, sym in defs:
+        if (
+            sym.kind != "function"
+            or node.type not in _JS_SCOPED_DEFS
+            or not _js_inside_function(spec, node)
+            or _js_reassignable(node)
+        ):
+            continue
+        scope = _scope_above(node.parent, scopes)
+        if scope is not None:
+            sym.scope = (scope.start_point[0] + 1, scope.end_point[0] + 1)
+
+
+def _js_inside_function(spec: LanguageSpec, node: Node) -> bool:
+    """Whether a definition sits inside some function's body."""
+    up = node.parent
+    while up is not None and up.parent is not None:
+        if up.type in spec.function_boundary_types:
+            return True
+        up = up.parent
+    return False
+
+
+def _js_reassignable(node: Node) -> bool:
+    """Whether a declarator is ``let``/``var``: it can be reassigned
+    before a call reaches it (``let stop = () => {}``, later set to a
+    Promise's resolve)."""
+    if node.type != "variable_declarator":
+        return False
+    decl = node.parent
+    keyword = decl.child(0) if decl is not None else None
+
+    return not (
+        decl is not None
+        and decl.type == "lexical_declaration"
+        and keyword is not None
+        and keyword.type == "const"
+    )
+
+
+class _JsLocals:
+    """A JS/TS file's variable declarations, read on the first call
+    that needs them (``_js_local_types``)."""
+
+    def __init__(
+        self,
+        spec: LanguageSpec,
+        root: Node,
+        bindings: dict[str, list[_Binding]],
+        defs: list[tuple[Node, Symbol]],
+    ) -> None:
+        self._spec = spec
+        self._root = root
+        self._bindings = bindings
+        self._defs = defs
+        self._table: dict[str, list[_LocalType]] | None = None
+
+    def receiver_type(self, call: RawCall, node: Node) -> str | None:
+        """The declared type of ``call``'s receiver head (``!`` dropped)."""
+        if self._table is None:
+            self._table = self._build()
+        head = _callee_head(call.text).rstrip("!")
+
+        return _js_receiver_type(
+            self._table.get(head, ()),
+            self._bindings.get(head, ()),
+            call.bound,
+            node.start_byte,
+        )
+
+    def _build(self) -> dict[str, list[_LocalType]]:
+        table = _js_local_types(self._spec, self._root)
+        if not _js_fetch_is_global(self._spec, self._root, self, table):
+            for entries in table.values():
+                entries[:] = [
+                    (*e[:3], None) if e[3] == _JS_FETCH_TYPE else e
+                    for e in entries
+                ]
+        return table
+
+    def declares(self, name: str) -> bool:
+        """Whether a parameter, nested binding or definition is ``name``."""
+        return name in self._bindings or any(
+            sym.name == name for _, sym in self._defs
+        )
+
+
+# Every variable declarator with a plain name.
+_JS_DECL_QUERY = "(variable_declarator name: (identifier) @name) @decl"
+
+# Every name an ES import binds.
+_JS_IMPORT_NAME_QUERY = """
+(import_specifier name: (identifier) @name)
+(import_specifier alias: (identifier) @name)
+(import_clause (identifier) @name)
+(namespace_import (identifier) @name)
+"""
+
+# Wrappers an initializer's value is read through.
+_JS_VALUE_WRAPPERS = frozenset(
+    {"await_expression", "parenthesized_expression", "non_null_expression"}
+)
+
+# ``e as T`` targets that say nothing about the value.
+_JS_UNTYPED_CASTS = frozenset({"const", "any", "unknown"})
+
+# What a global ``fetch(..)`` resolves to.
+_JS_FETCH_TYPE = "Response"
+
+# The module scope's byte span: it holds every call in the file.
+_JS_MODULE_SPAN = (-1, 1 << 62)
+
+
+def _js_local_types(
+    spec: LanguageSpec, root: Node
+) -> dict[str, list[_LocalType]]:
+    """Every JS/TS variable declaration in the file, keyed by name.
+
+    ``const``/``let`` are scoped to their block, ``var`` to its
+    function, and a declaration outside every scope to the module
+    (``_JS_MODULE_SPAN``). The type is the annotation as written, else
+    what the initializer names (``_js_value_type``), else ``None``,
+    which still shadows an outer typed declaration.
+    """
+    fn_scopes = spec.binding_function_scopes
+    all_scopes = fn_scopes + spec.binding_block_scopes
+    out: dict[str, list[_LocalType]] = {}
+    for _, caps in _run_query(spec.grammar, _JS_DECL_QUERY, root):
+        decl = _one(caps, "decl")
+        name = _one(caps, "name")
+        if decl is None or name is None or decl.parent is None:
+            continue
+        var = decl.parent.type == "variable_declaration"
+        scope = _scope_above(decl.parent, fn_scopes if var else all_scopes)
+        start, end = (
+            (scope.start_byte, scope.end_byte)
+            if scope is not None
+            else _JS_MODULE_SPAN
+        )
+        out.setdefault(_text(name), []).append(
+            (decl.start_byte, start, end, _js_declared_type(decl))
+        )
+    return out
+
+
+def _js_declared_type(decl: Node) -> str | None:
+    """The type one JS/TS declarator gives its name, or ``None``."""
+    annotation = decl.child_by_field_name("type")
+    if annotation is not None:
+        return _text(annotation).lstrip(":").strip() or None
+
+    return _js_value_type(decl.child_by_field_name("value"))
+
+
+def _js_value_type(value: Node | None) -> str | None:
+    """The type an initializer names: ``new X<A>(..)`` gives ``X<A>``,
+    ``e as T`` gives ``T``, ``fetch(..)`` gives ``Response`` (dropped
+    later when the file binds its own ``fetch``). ``await``,
+    parentheses and ``!`` are looked through."""
+    while value is not None and value.type in _JS_VALUE_WRAPPERS:
+        value = value.named_children[0] if value.named_children else None
+    if value is None:
+        return None
+    if value.type == "as_expression" and value.named_child_count == 2:
+        written = _text(value.named_children[1])
+        return None if written in _JS_UNTYPED_CASTS else written
+    if value.type == "new_expression":
+        ctor = value.child_by_field_name("constructor")
+        args = value.child_by_field_name("type_arguments")
+        if ctor is None or ctor.type not in (
+            "identifier",
+            "member_expression",
+        ):
+            return None
+        return _text(ctor) + (_text(args) if args is not None else "")
+    if value.type == "call_expression":
+        fn = value.child_by_field_name("function")
+        if fn is not None and _text(fn) == "fetch":
+            return _JS_FETCH_TYPE
+
+    return None
+
+
+def _js_fetch_is_global(
+    spec: LanguageSpec,
+    root: Node,
+    locals_: _JsLocals,
+    table: dict[str, list[_LocalType]],
+) -> bool:
+    """Whether ``fetch`` in this file can only be the global one: the
+    file neither declares, defines, binds nor imports that name."""
+    if "fetch" in table or locals_.declares("fetch"):
+        return False
+
+    return not any(
+        _text(node) == "fetch"
+        for _, caps in _run_query(spec.grammar, _JS_IMPORT_NAME_QUERY, root)
+        for node in caps.get("name", [])
+    )
+
+
+def _js_receiver_type(
+    entries: Iterable[_LocalType],
+    claims: Iterable[_Binding],
+    bound: str | None,
+    at: int,
+) -> str | None:
+    """The type the declaration in force at byte ``at`` gives a name.
+
+    The innermost declaration whose scope holds ``at`` wins (the latest
+    one in a tie). An unbound head reads a module-level declaration
+    only. A local head reads a declaration only when its scope is the
+    innermost binding claim's, so a for-of, catch or destructured local
+    the table doesn't type gives ``None`` rather than an outer
+    declaration's type.
+    """
+    inside = [e for e in entries if e[1] <= at < e[2]]
+    if not inside:
+        return None
+    best = min(inside, key=lambda e: (e[2] - e[1], -e[0]))
+    module = best[1] == _JS_MODULE_SPAN[0]
+    if bound is None:
+        return best[3] if module else None
+    held = [c for c in claims if c[0] <= at < c[1]]
+    if not held or module:
+        return None
+    inner = min(held, key=lambda c: c[1] - c[0])
+
+    return best[3] if inner[0] == best[1] else None
 
 
 # Where C++ declares a typed local, and its scope's captures.
@@ -2608,11 +2980,65 @@ def _find_target_macro_invocations(
                         receiver=found.receiver,
                         line=found.node.start_point[0] + 1,
                         arg_count=found.arg_count,
+                        receiver_type=_rust_macro_receiver_number(found),
                     )
                 )
 
     for child in node.children:
         _find_target_macro_invocations(child, rel, spans, calls)
+
+
+def _rust_macro_receiver_number(found: "_MacroCallSite") -> str | None:
+    """The primitive number a macro dot-call's receiver token visibly
+    is (``(x - 13.5).abs()`` inside ``assert!``), or ``None``."""
+    if found.joiner != ".":
+        return None
+    dot = found.node.prev_sibling
+    token = dot.prev_sibling if dot is not None else None
+    if token is None:
+        return None
+    before = token.prev_sibling
+    if token.type in _RUST_NUMBER_LITERALS:
+        # ``tree.0.is_leaf()``: a literal after a dot is a tuple field.
+        dotted = before is not None and before.type == "."
+        return None if dotted else _rust_literal_type(token)
+    if token.type != "token_tree" or not _text(token).startswith("("):
+        return None
+    if before is not None and before.type in _RUST_TOKEN_CALL_OPENERS:
+        # ``f(1.0).abs()``: the group is an argument list.
+        return None
+
+    return _rust_token_number_type(token.children[1:-1])
+
+
+# Tokens after which a ``(..)`` group is a call's argument list.
+_RUST_TOKEN_CALL_OPENERS = frozenset(
+    {"identifier", "default", "union", ">", "!"}
+)
+
+
+def _rust_token_number_type(tokens: list[Node]) -> str | None:
+    """The primitive number a parenthesized token group visibly is.
+
+    The tokens before the first ``+``/``-`` are one literal or end in
+    ``as <number type>``; or, with no ``*``, ``/``, ``%`` at the top
+    level, a ``+``/``-`` is followed by a float literal. The token
+    form of ``_rust_number_type``.
+    """
+    ops = [i for i, t in enumerate(tokens) if t.type in ("+", "-")]
+    head = tokens[: ops[0]] if ops else tokens
+    if len(head) == 1 and head[0].type in _RUST_NUMBER_LITERALS:
+        return _rust_literal_type(head[0])
+    if len(head) >= 2 and head[-2].type == "as":
+        cast = _text(head[-1])
+        return cast if cast in _RUST_NUMBER_TYPES else None
+    if any(t.type in ("*", "/", "%") for t in tokens):
+        return None
+    for i in ops:
+        if i + 1 < len(tokens) and tokens[i + 1].type == "float_literal":
+            return _rust_literal_type(tokens[i + 1])
+
+    return None
 
 
 def _first_child_of_type(node: Node, node_type: str) -> Node | None:
@@ -2893,14 +3319,21 @@ _JAVA_ARG_KIND_BY_NODE = {
 }
 
 
+# The Java calls whose arguments' kinds can split overloads.
+_JAVA_KINDED_CALLS = frozenset(
+    {"object_creation_expression", "method_invocation"}
+)
+
+
 def _java_arg_kinds(
     args_node: Node | None,
     patterns: dict[int, frozenset[str]],
 ) -> tuple[str, ...] | None:
-    """What each argument of a Java construction visibly is.
+    """What each argument of a Java construction or method call visibly
+    is.
 
     Args:
-        args_node: The construction's argument list, if any.
+        args_node: The call's argument list, if any.
         patterns: Pattern variable names per function, filled as
             functions are met (``_java_pattern_names``).
 
@@ -3235,17 +3668,59 @@ def _java_catch_type(node: Node, name: str, pos: int) -> str | None:
 
 
 def _java_lambda_type(node: Node, name: str, pos: int) -> str | None:
-    """A lambda parameter: its type when written, ``""`` when not."""
+    """A lambda parameter: its type when written, else the type a class
+    literal before the lambda names (``_java_class_literal_type``),
+    else ``""``."""
     params = node.child_by_field_name("parameters")
     if params is None:
         return None
     if params.type == "identifier":
-        return "" if _text(params) == name else None
+        return (
+            _java_class_literal_type(node) if _text(params) == name else None
+        )
     if params.type == "inferred_parameters":
         names = {_text(c) for c in params.named_children}
-        return "" if name in names else None
+        if name not in names:
+            return None
+        return _java_class_literal_type(node) if len(names) == 1 else ""
 
     return _java_param_type(params, name)
+
+
+def _java_class_literal_type(lam: Node) -> str:
+    """``X`` for a one-parameter lambda passed as a method call's last
+    argument right after ``X.class``, else ``""``.
+
+    ``isInstanceOfSatisfying(X.class, (x) -> ..)``, Gradle's
+    ``register(name, X.class, (task) -> ..)`` and Reactor's
+    ``onErrorMap(X.class, (ex) -> ..)`` share this shape: a ``Class<T>``
+    then a consumer of ``T``. A constructor, or a lambda with arguments
+    after it, often takes something else, so neither counts.
+    """
+    args = lam.parent
+    if (
+        args is None
+        or args.type != "argument_list"
+        or args.parent is None
+        or args.parent.type != "method_invocation"
+        or _named_sibling(lam, forward=True) is not None
+    ):
+        return ""
+    prev = _named_sibling(lam, forward=False)
+    if prev is None or prev.type != "class_literal":
+        return ""
+
+    return _text(prev).rsplit(".class", 1)[0].strip()
+
+
+def _named_sibling(node: Node, *, forward: bool) -> Node | None:
+    """The next (or previous) named sibling that isn't a comment."""
+    step = "next_named_sibling" if forward else "prev_named_sibling"
+    sibling = getattr(node, step)
+    while sibling is not None and sibling.is_extra:
+        sibling = getattr(sibling, step)
+
+    return sibling
 
 
 def _java_function_type(node: Node, name: str, pos: int) -> str | None:
@@ -4159,8 +4634,10 @@ def _canonical_call_like(node: Node) -> str | tuple[Node, str] | None:
         if ctor is None:
             return "new " + _CANON_OPAQUE + "()"
         # ``new`` is a prefix; the constructor's own text is a leaf or
-        # a short access chain, so rendering it here is bounded.
-        return "new " + _canonical_expr(ctor) + "()"
+        # a short access chain, so rendering it here is bounded. A Java
+        # anonymous class keeps a ``{}`` mark: its type isn't ``ctor``'s.
+        body = any(c.type == "class_body" for c in node.named_children)
+        return "new " + _canonical_expr(ctor) + ("() {}" if body else "()")
     if kind == "macro_invocation":
         macro = node.child_by_field_name("macro")
         return (_text(macro) if macro else _CANON_OPAQUE) + "!()"
@@ -5694,6 +6171,11 @@ def _type_definition(
         if returns is None:
             return None
         params = _cpp_alias_template_params(def_node)
+    written = _text(class_name)
+    if class_name.type == "qualified_identifier":
+        written = _cpp_qualified_class_name(class_name)
+        if written is None:
+            return None
     kind_node = _one(caps, "classkind")
     kind_type = kind_node.type if kind_node is not None else def_node.type
     kind = (
@@ -5705,7 +6187,7 @@ def _type_definition(
         spec,
         rel,
         def_node,
-        _text(class_name),
+        written,
         kind,
         params=params,
         returns=returns,
@@ -5713,6 +6195,23 @@ def _type_definition(
     )
 
     return def_node, sym
+
+
+def _cpp_qualified_class_name(class_name: Node) -> str | None:
+    """A C++ class head written ``Op::Dataset`` as ``Op::Dataset``
+    with template arguments off (``Outer<T>::Inner`` is
+    ``Outer::Inner``), for ``_make_symbol`` to split into containers.
+
+    ``None`` when the last segment is not a plain name: a qualified
+    explicit specialization (``class ::lib::traits<int> {..}``)
+    specializes another library's template and is not a new type.
+    """
+    inner = class_name
+    while inner is not None and inner.type == "qualified_identifier":
+        inner = inner.child_by_field_name("name")
+    if inner is None or inner.type != "type_identifier":
+        return None
+    return "::".join(_cpp_decl_path(class_name))
 
 
 def _cpp_alias_template_params(def_node: Node) -> list[Param]:

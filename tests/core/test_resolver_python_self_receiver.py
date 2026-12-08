@@ -6,7 +6,11 @@ class is walked (own members, inherited, a subclass's for a template
 hook), and a method none of them has is external. A supertype written
 ``mod.Name`` is read in the module ``mod`` names, through its own
 imports and star imports, never by the bare ``Name`` across the repo.
-A class whose supertype the map can't place keeps the old reading.
+When the walk gives up (a supertype the map can't place, or ``self``
+a parameter outside any class), the pick by name must still be the
+class itself or a relative the map reads; outside a class, a class
+in the caller's own file. Python's receivers are ``self`` and
+``cls``: ``this`` is an ordinary name there.
 """
 
 from pathlib import Path
@@ -222,7 +226,9 @@ def test_a_nested_class_built_through_self_keeps_its_edge(
     }
 
 
-def test_an_unread_supertype_keeps_the_old_reading(tmp_path: Path) -> None:
+def test_an_unread_supertype_does_not_reach_an_unrelated_class(
+    tmp_path: Path,
+) -> None:
     g = _graph(
         tmp_path,
         {
@@ -234,11 +240,123 @@ def test_an_unread_supertype_keeps_the_old_reading(tmp_path: Path) -> None:
                 "class T3(helpers.Base):\n"
                 "    def test_it(self):\n"
                 "        self.evaluate(1)\n"
+                '        self.skipTest("slow")\n'
+            ),
+        },
+    )
+    caller = "t_test.py::T3.test_it"
+
+    assert _callees(g, caller) == set()
+    assert {"self.evaluate", "self.skipTest"} <= _external(g, caller)
+
+
+_READ_BASE = "class Base:\n    def evaluate(self, x):\n        return x\n"
+
+
+def test_an_unread_supertype_still_reaches_a_read_supertype(
+    tmp_path: Path,
+) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            "base.py": _READ_BASE,
+            "t_test.py": (
+                "from base import Base\n"
+                "helpers = __import__('helpers')\n"
+                "\n"
+                "\n"
+                "class T4(Base, helpers.Mixin):\n"
+                "    def test_it(self):\n"
+                "        self.evaluate(1)\n"
             ),
         },
     )
 
-    assert _callees(g, "t_test.py::T3.test_it") == {"other.py::Other.evaluate"}
+    assert _callees(g, "t_test.py::T4.test_it") == {"base.py::Base.evaluate"}
+
+
+def test_an_unread_supertype_still_reaches_its_own_method(
+    tmp_path: Path,
+) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            "other.py": _OTHER,
+            "t_test.py": (
+                "helpers = __import__('helpers')\n"
+                "\n"
+                "\n"
+                "class T5(helpers.Base):\n"
+                "    def tidy(self):\n"
+                "        return 1\n"
+                "\n"
+                "    def test_it(self):\n"
+                "        self.tidy()\n"
+            ),
+        },
+    )
+
+    assert _callees(g, "t_test.py::T5.test_it") == {"t_test.py::T5.tidy"}
+
+
+def _decorator(extra: str = "") -> str:
+    return (
+        extra + "def skip_slow(fn):\n"
+        "    def decorated(self):\n"
+        '        self.skipTest("slow")\n'
+        "        return fn(self)\n"
+        "\n"
+        "    return decorated\n"
+    )
+
+
+def test_self_outside_a_class_does_not_reach_another_file(
+    tmp_path: Path,
+) -> None:
+    g = _graph(tmp_path, {"other.py": _OTHER, "deco.py": _decorator()})
+    caller = "deco.py::decorated"
+
+    assert _callees(g, caller) == set()
+    assert "self.skipTest" in _external(g, caller)
+
+
+def test_self_outside_a_class_reaches_its_own_files_class(
+    tmp_path: Path,
+) -> None:
+    local = (
+        "class Local:\n    def skipTest(self, why):\n        return why\n\n\n"
+    )
+    g = _graph(tmp_path, {"deco.py": _decorator(local)})
+
+    assert _callees(g, "deco.py::decorated") == {"deco.py::Local.skipTest"}
+
+
+_BOX_PY = "class Box:\n    def get(self):\n        return 1\n"
+
+
+def test_python_this_is_an_ordinary_name(tmp_path: Path) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            "box.py": _BOX_PY,
+            "run.py": "def run(this):\n    return this.get()\n",
+        },
+    )
+
+    assert _callees(g, "run.py::run") == set()
+    assert "this.get" in _external(g, "run.py::run")
+
+
+def test_typescript_this_keeps_its_exemption(tmp_path: Path) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            "box.ts": "export class Box {\n  get() { return 1; }\n}\n",
+            "run.ts": "export function run() {\n  return this.get();\n}\n",
+        },
+    )
+
+    assert _callees(g, "run.ts::run") == {"box.ts::Box.get"}
 
 
 def test_a_template_hook_reaches_a_grandchild(tmp_path: Path) -> None:

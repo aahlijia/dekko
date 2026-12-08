@@ -47,11 +47,18 @@ CACHE_VERSION = 1
 CACHE_DIR = ".dekko"
 CACHE_FILE = "cache.json"
 DEKKOIGNORE_FILE = ".dekkoignore"
+STALEIGNORE_FILE = ".staleignore"
 
 # Inner ``.dekko/.gitignore``: ignore everything the tool generates, but
 # keep this file, committable symbol notes, and the persistent ignore
 # file itself tracked.
-_INNER_GITIGNORE = "*\n!.gitignore\n!notes.json\n!.dekkoignore\n"
+_INNER_GITIGNORE = (
+    "*\n!.gitignore\n!notes.json\n!.dekkoignore\n!.staleignore\n"
+)
+# The pre-staleignore inner ignore; migrated in place when seen.
+_PRE_STALEIGNORE_INNER_GITIGNORE = (
+    "*\n!.gitignore\n!notes.json\n!.dekkoignore\n"
+)
 # The pre-dekkoignore inner ignore (notes tracked, ignore file not yet
 # introduced); migrated in place when seen.
 _PRE_DEKKOIGNORE_INNER_GITIGNORE = "*\n!.gitignore\n!notes.json\n"
@@ -380,6 +387,7 @@ def _write_inner_gitignore(cache_dir: Path) -> None:
         None,
         _LEGACY_INNER_GITIGNORE,
         _PRE_DEKKOIGNORE_INNER_GITIGNORE,
+        _PRE_STALEIGNORE_INNER_GITIGNORE,
     ):
         inner.write_text(_INNER_GITIGNORE, encoding="utf-8")
 

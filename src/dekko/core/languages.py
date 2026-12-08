@@ -637,11 +637,11 @@ CPP = LanguageSpec(
       parameters: (parameter_list) @params))) @def
 
 (struct_specifier
-  name: (type_identifier) @classname
+  name: [(type_identifier) (qualified_identifier)] @classname
   body: (field_declaration_list)) @classdef
 
 (class_specifier
-  name: (type_identifier) @classname
+  name: [(type_identifier) (qualified_identifier)] @classname
   body: (field_declaration_list)) @classdef
 
 (alias_declaration name: (type_identifier) @classname) @classdef
@@ -680,12 +680,12 @@ CPP = LanguageSpec(
     # extraction the same way it's already excluded from definitions.
     heritage_query="""
 (struct_specifier
-  name: (type_identifier) @classname
+  name: [(type_identifier) (qualified_identifier)] @classname
   (base_class_clause)? @heritage
   body: (field_declaration_list)) @classdef
 
 (class_specifier
-  name: (type_identifier) @classname
+  name: [(type_identifier) (qualified_identifier)] @classname
   (base_class_clause)? @heritage
   body: (field_declaration_list)) @classdef
 """,
@@ -966,6 +966,12 @@ _TS_FIELD_QUERY = (
   (property_signature
     name: (property_identifier) @name
     type: (type_annotation)? @type) @field)
+
+(type_alias_declaration
+  value: (object_type
+    (property_signature
+      name: (property_identifier) @name
+      type: (type_annotation)? @type) @field))
 """
     + _JS_THIS_ASSIGN_FIELD
 )
@@ -1924,9 +1930,9 @@ _PY_IMPORT_REBIND_VERSION = 1
 _CALL_ARG_COUNT_VERSION = 1
 
 # Bump when ``extractor._jvm_visibility`` changes which JVM methods and
-# constructors get a ``Symbol.visibility`` or how enclosing types narrow
-# it. A walk up the tree outside any query.
-_JVM_VISIBILITY_VERSION = 1
+# constructors (or TS methods) get a ``Symbol.visibility`` or how
+# enclosing types narrow it. A walk up the tree outside any query.
+_JVM_VISIBILITY_VERSION = 2
 
 # Bump when ``extractor._java_written_type`` changes what a Java
 # ``new`` expression's callee text keeps of the type it writes (the
@@ -1948,20 +1954,24 @@ _JAVA_CTOR_REF_VERSION = 1
 
 # Bump when ``extractor._java_typed_arg_kind`` changes which Java
 # construction arguments take a kind from their declared type (the
-# scopes ``_java_declared_type`` walks, the type-to-kind table). Code
-# outside the query.
-_JAVA_TYPED_ARG_VERSION = 1
+# scopes ``_java_declared_type`` walks, the type-to-kind table), or
+# ``extractor._collect_calls`` changes which Java calls get argument
+# kinds. Code outside the query.
+_JAVA_TYPED_ARG_VERSION = 3
 
 # Bump when ``extractor._java_in_anonymous_body`` changes which Java
 # calls and references it marks as inside an anonymous class body
-# (``RawCall.anonymous``). Code outside the query.
-_JAVA_ANONYMOUS_BODY_VERSION = 1
+# (``RawCall.anonymous``), or ``extractor._canonical_call_like`` changes
+# how it marks a receiver that is one (``new X() {}``). Code outside
+# the query.
+_JAVA_ANONYMOUS_BODY_VERSION = 2
 
 # Bump when ``extractor._java_receiver_type`` changes which Java calls
 # get the declared type of their parameter or local receiver, or of
-# their chain's head (``RawCall.receiver_type``). Code outside the
-# query.
-_JAVA_RECEIVER_TYPE_VERSION = 2
+# their chain's head (``RawCall.receiver_type``), or
+# ``extractor._java_lambda_type`` changes which untyped lambda
+# parameters get a type. Code outside the query.
+_JAVA_RECEIVER_TYPE_VERSION = 3
 
 # Bump when ``extractor._java_receiver_init`` changes which Java local
 # receivers record the class they are built from
@@ -1984,6 +1994,28 @@ _KOTLIN_GENERIC_CALL_VERSION = 1
 # records it keeps (globs) or how it re-bases a ``use`` written inside
 # an inline ``mod``. Code outside the query.
 _RUST_USE_SCOPE_VERSION = 1
+
+# Bump when ``extractor._qualify`` changes how it reads a C++ container
+# whose name is a qualified path (``class Op::Dataset {..}`` owns its
+# members as ``Op.Dataset``, ``namespace a::b {..}`` as ``a.b``). Code
+# outside the query loop below.
+_CPP_QUALIFIED_SCOPE_VERSION = 2
+
+# Bump when ``extractor._JsLocals`` changes which JS/TS variable
+# declarations give a call's receiver a type (``RawCall.receiver_type``):
+# the initializers read, the scopes, which declaration wins. Code
+# outside the query.
+_JS_LOCAL_TYPE_VERSION = 1
+
+# Bump when ``extractor._mark_js_function_scopes`` changes which nested
+# JS/TS functions get a ``Symbol.scope`` or the lines it spans. Code
+# outside the query.
+_JS_FUNCTION_SCOPE_VERSION = 1
+
+# Bump when ``extractor._rust_number_type`` or
+# ``_rust_token_number_type`` change which Rust receivers read as a
+# primitive number (``RawCall.receiver_type``). Code outside the query.
+_RUST_NUMERIC_RECEIVER_VERSION = 1
 
 
 def spec_fingerprint() -> str:
@@ -2008,8 +2040,10 @@ def spec_fingerprint() -> str:
     ``_JAVA_CTOR_REF_VERSION``, ``_JAVA_TYPED_ARG_VERSION``,
     ``_JAVA_ANONYMOUS_BODY_VERSION``, ``_JAVA_RECEIVER_TYPE_VERSION``,
     ``_JAVA_RECEIVER_INIT_VERSION``, ``_CPP_LOCAL_TYPE_VERSION``,
-    ``_KOTLIN_GENERIC_CALL_VERSION`` and
-    ``_RUST_USE_SCOPE_VERSION``, which
+    ``_KOTLIN_GENERIC_CALL_VERSION``, ``_RUST_USE_SCOPE_VERSION``,
+    ``_CPP_QUALIFIED_SCOPE_VERSION``, ``_JS_LOCAL_TYPE_VERSION``,
+    ``_JS_FUNCTION_SCOPE_VERSION`` and
+    ``_RUST_NUMERIC_RECEIVER_VERSION``, which
     each cover one piece of dispatch/recovery logic that lives outside any
     ``LanguageSpec`` (see those constants' own comments), plus every
     Tier-2 row (``tier2.TIER2_SPECS``), so editing a row re-extracts
@@ -2050,6 +2084,10 @@ def spec_fingerprint() -> str:
         f"cpp_local_type={_CPP_LOCAL_TYPE_VERSION}",
         f"kotlin_generic_call={_KOTLIN_GENERIC_CALL_VERSION}",
         f"rust_use_scope={_RUST_USE_SCOPE_VERSION}",
+        f"cpp_qualified_scope={_CPP_QUALIFIED_SCOPE_VERSION}",
+        f"js_local_type={_JS_LOCAL_TYPE_VERSION}",
+        f"js_function_scope={_JS_FUNCTION_SCOPE_VERSION}",
+        f"rust_numeric_receiver={_RUST_NUMERIC_RECEIVER_VERSION}",
     ]
     for spec in TIER1_SPECS:
         for f in fields(spec):

@@ -159,3 +159,72 @@ def test_a_script_file_type_named_without_import_keeps_its_edge(
         },
     )
     assert _callees(g, "src/use.ts::run") == {"src/ctl.ts::Ctl.zzAbort"}
+
+
+def test_url_is_a_type_not_a_type_parameter(tmp_path: Path) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            "src/mgr.ts": _MGR,
+            "src/use.ts": (
+                "export function run(u: URL): void { u.zzAbort() }\n"
+            ),
+        },
+    )
+    assert _callees(g, "src/use.ts::run") == set()
+
+
+def test_a_property_of_an_outside_type_stays_outside(tmp_path: Path) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            "src/mgr.ts": _MGR,
+            "src/use.ts": (
+                "let ctl: AbortController | undefined\n"
+                "export function run(c: AbortController): void {\n"
+                "  c.signal.zzAbort()\n"
+                "}\n"
+                "export function mod(): void { ctl.signal.zzAbort() }\n"
+            ),
+        },
+    )
+    assert _callees(g, "src/use.ts::run") == set()
+    assert _callees(g, "src/use.ts::mod") == set()
+
+
+def test_a_generic_or_called_outside_hop_keeps_its_edge(
+    tmp_path: Path,
+) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            "src/mgr.ts": _MGR,
+            "src/use.ts": (
+                "import { Mgr } from './mgr'\n"
+                "export function a(p: Box<Mgr>): void { p.inner.zzAbort() }\n"
+                "export function b(c: AbortController): void {\n"
+                "  c.signal.getX().zzAbort()\n"
+                "}\n"
+            ),
+        },
+    )
+    for fn in ("a", "b"):
+        assert _callees(g, f"src/use.ts::{fn}") == {"src/mgr.ts::Mgr.zzAbort"}
+
+
+def test_a_type_alias_member_is_walked(tmp_path: Path) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            "src/mgr.ts": _MGR,
+            "src/other.ts": (
+                "export class Pump { zzText(): string { return '' } }\n"
+            ),
+            "src/use.ts": (
+                "import { Mgr } from './mgr'\n"
+                "type Ctx = { cache: Mgr; n: number }\n"
+                "export function run(c: Ctx): void { c.cache.zzText() }\n"
+            ),
+        },
+    )
+    assert _callees(g, "src/use.ts::run") == {"src/mgr.ts::Mgr.zzText"}

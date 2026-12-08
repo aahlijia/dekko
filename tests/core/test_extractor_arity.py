@@ -449,11 +449,24 @@ def test_java_construction_without_arguments_has_no_kinds(
     assert _java_construction_kinds(tmp_path, "") is None
 
 
-def test_java_method_call_has_no_kinds(tmp_path: Path) -> None:
+def test_java_method_call_has_kinds(tmp_path: Path) -> None:
     spec = languages.spec_for_path("M.java")
     assert spec is not None
     (tmp_path / "M.java").write_text(
         'class M {\n  void run() {\n    foo("a", A.class);\n  }\n}\n'
     )
     fm = extract_file(tmp_path, "M.java", spec)
-    assert [c.arg_kinds for c in fm.calls] == [None]
+    assert [c.arg_kinds for c in fm.calls] == [("string", "class")]
+
+
+def test_java_method_call_on_a_call_result_has_no_kinds(
+    tmp_path: Path,
+) -> None:
+    spec = languages.spec_for_path("M.java")
+    assert spec is not None
+    (tmp_path / "M.java").write_text(
+        "class M {\n  void run() {\n    foo(bar());\n  }\n}\n"
+    )
+    fm = extract_file(tmp_path, "M.java", spec)
+    kinds = {c.name: c.arg_kinds for c in fm.calls}
+    assert kinds == {"foo": None, "bar": None}

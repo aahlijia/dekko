@@ -303,7 +303,7 @@ def test_rust_unit_struct_value_is_not_judged(
     assert _cause(rows, ("src/use_m.rs", 1)) != sanity.CAUSE_TYPE_MENTION
 
 
-def test_an_unparsed_file_keeps_its_label_under_every_language_rule(
+def test_a_doc_line_keeps_its_label_under_every_language_rule(
     make_mapped_repo: RepoFactory, capsys: pytest.CaptureFixture
 ) -> None:
     repo = dict(RUST_TYPE_REPO)
@@ -312,13 +312,9 @@ def test_an_unparsed_file_keeps_its_label_under_every_language_rule(
     repo.update(RUST_METHOD_REPO)
     root = make_mapped_repo(repo)
     rows = _sanity_json(root, "src/sched.rs::Task", capsys)
-    assert _cause(rows, ("docs/notes.md", 1)) == (
-        sanity.CAUSE_UNSUPPORTED_LANGUAGE
-    )
+    assert _cause(rows, ("docs/notes.md", 1)) == sanity.CAUSE_DOC_MENTION
     rows = _sanity_json(root, "src/lib.rs::B.builder", capsys)
-    assert _cause(rows, ("docs/more.md", 1)) == (
-        sanity.CAUSE_UNSUPPORTED_LANGUAGE
-    )
+    assert _cause(rows, ("docs/more.md", 1)) == sanity.CAUSE_DOC_MENTION
 
 
 def test_rust_turbofish_with_a_nested_generic_reaches_the_method(

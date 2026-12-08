@@ -1319,6 +1319,10 @@ CLASS_AND_CONSTRUCTORS = {
         "};\n"
         "}\n"
     ),
+    # A Rust impl on a module path keeps ``::`` in its qualname.
+    "lib.rs": (
+        "mod a {\n    pub struct B;\n}\nimpl a::B {\n    fn f(&self) {}\n}\n"
+    ),
 }
 
 

@@ -176,3 +176,59 @@ def test_other_languages_keep_their_globals(tmp_path: Path) -> None:
     assert _callees(g, "src/main/java/p/Use.java::Use.run") == {
         "src/main/java/p/Math.java::Math.zzMax"
     }
+
+
+_BAG = (
+    "export class Bag {\n"
+    "  keys(): string[] { return [] }\n"
+    "  entries(): string[] { return [] }\n"
+    "  values(): string[] { return [] }\n"
+    "}\n"
+    "export function normalize(s: string): string { return s }\n"
+)
+
+
+def test_iterator_and_string_builtins_are_external(tmp_path: Path) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            "src/bag.ts": _BAG,
+            "src/use.ts": (
+                "export function run(m, s: string): void {\n"
+                "  m.keys()\n"
+                "  m.entries()\n"
+                "  ;[1, 2].values()\n"
+                "  s.toLowerCase().normalize('NFD')\n"
+                "}\n"
+            ),
+        },
+    )
+    assert _callees(g, "src/use.ts::run") == set()
+
+
+def test_a_typed_receiver_still_reaches_its_keys(tmp_path: Path) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            "src/bag.ts": _BAG,
+            "src/use.ts": (
+                "import { Bag } from './bag'\n"
+                "export function run(bag: Bag): void { bag.keys() }\n"
+            ),
+        },
+    )
+    assert _callees(g, "src/use.ts::run") == {"src/bag.ts::Bag.keys"}
+
+
+def test_a_python_keys_call_is_unchanged(tmp_path: Path) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/bag.py": (
+                "class Bag:\n    def keys(self):\n        return []\n"
+            ),
+            "pkg/use.py": "def run(d):\n    return d.keys()\n",
+        },
+    )
+    assert _callees(g, "pkg/use.py::run") == {"pkg/bag.py::Bag.keys"}

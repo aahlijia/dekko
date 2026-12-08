@@ -31,7 +31,7 @@ from dekko.render.mapfile import (
 )
 from dekko.analysis import docs as docs_mod
 from dekko.core import languages
-from dekko.source import unmapped_reason
+from dekko.source import repo_path, unmapped_reason
 from dekko.core.model import (
     TYPE_KINDS,
     CatchSite,
@@ -169,7 +169,7 @@ def paths_matching(
             ``deps.py``'s ``_run_file``.
     """
     universe = index.symbols_by_path if pool is None else pool
-    path = strip_dot_slash(path)
+    path = repo_path(index.root_dir, path)
     if path in universe:
         return [path]
     suffix = "/" + path
@@ -4136,10 +4136,18 @@ def _locate_file(index: MapIndex, target: str) -> tuple[str | None, int]:
         ``(path, EXIT_OK)`` on a unique match, else ``(None, code)``
         with the not-found/ambiguous message already printed.
     """
+    target = repo_path(index.root_dir, target)
     matches = paths_matching(index, target)
     if not matches:
         wider = index.languages_by_path.keys() | index.hidden_test_symbols
         matches = paths_matching(index, target, wider)
+    if not matches and docs_mod.match_doc(index, target):
+        print(
+            f"dekko: '{target}' is a doc, not a code file; try "
+            f"`dekko outline {target}` or `dekko query refs {target}`",
+            file=sys.stderr,
+        )
+        return None, EXIT_NOT_FOUND
     if not matches:
         reason = languages.unindexed_reason(target) or unmapped_reason(
             index.root_dir, strip_dot_slash(target), index.provenance
@@ -4707,14 +4715,37 @@ def _docs_targets(
     """``(targets, label, code)`` for a ``docs`` target: a file's path
     and its symbols, or one symbol; ``None`` with the miss reported."""
     if ":" not in target and ("/" in target or languages.is_supported(target)):
+        folder = repo_path(index.root_dir, target).rstrip("/")
+        inside = _files_under(index, folder)
+        if inside:
+            targets = [
+                t for p in inside for t in docs_mod.file_targets(index, p)
+            ]
+            return targets, folder + "/", EXIT_OK
         path, code = _locate_file(index, target)
         if path is None:
             return None, target, code
         return docs_mod.file_targets(index, path), path, EXIT_OK
     sym, candidates = resolve_target(index, target)
     if sym is None:
-        return None, target, report_unresolved(target, candidates, index)
+        code = report_unresolved(target, candidates, index)
+        named = docs_mod.docs_named(index, target)
+        if code == EXIT_NOT_FOUND and named:
+            print(
+                f"  a doc has that name: {', '.join(named)}", file=sys.stderr
+            )
+        return None, target, code
     return [sym.id], sym.id, EXIT_OK
+
+
+def _files_under(index: MapIndex, folder: str) -> list[str]:
+    """Mapped files under ``folder`` (repo-relative, as the map spells
+    it) when it names a folder, else none."""
+    if folder in ("", ".") or folder in index.languages_by_path:
+        return []
+    return sorted(
+        p for p in index.languages_by_path if p.startswith(folder + "/")
+    )
 
 
 def _run_docs(
@@ -4729,14 +4760,20 @@ def _run_docs(
     A doc as the target lists the sections of other docs that link to
     it instead.
     """
-    found = _linked_docs(index, target)
+    doc, _, heading = target.partition("#")
+    found = _linked_docs(index, doc)
     if len(found) > 1:
-        print(f"dekko: '{target}' is ambiguous; candidates:", file=sys.stderr)
+        print(f"dekko: '{doc}' is ambiguous; candidates:", file=sys.stderr)
         for p in found:
             print(f"  {p}", file=sys.stderr)
         return EXIT_AMBIGUOUS, None
     if found:
-        return _run_doc_backlinks(index, found[0], as_json, limit, budget)
+        return _run_doc_backlinks(
+            index, found[0], heading, as_json, limit, budget
+        )
+    if heading:
+        # Only a doc has headings, so this is a doc target that missed.
+        return docs_mod.locate_doc(index, doc)[1], None
     targets, label, code = _docs_targets(index, target)
     if targets is None:
         return code, None
@@ -4764,14 +4801,23 @@ def _linked_docs(index: MapIndex, target: str) -> list[str]:
 def _run_doc_backlinks(
     index: MapIndex,
     doc: str,
+    heading: str,
     as_json: bool,
     limit: int,
     budget: int | None,
 ) -> tuple[int, Meter | None]:
-    """The sections of other docs that link to ``doc``."""
+    """The sections of other docs that link to ``doc``, or to its
+    ``heading`` when one is given."""
+    wanted = set(docs_mod.sections_of(index, doc, heading or None))
+    if heading and not wanted:
+        docs_mod.heading_hint(index, doc, heading)
+        return EXIT_NOT_FOUND, None
+    label = f"{doc}#{heading}" if heading else doc
     anchors: dict[int, list[str]] = {}
     for i in index.doc_edges_in.get(doc, []):
         edge = index.doc_edges[i]
+        if heading and edge.target_section not in wanted:
+            continue
         found = anchors.setdefault(edge.section, [])
         anchor = edge.text.rpartition("#")[2] if "#" in edge.text else ""
         if anchor and anchor not in found:
@@ -4795,12 +4841,12 @@ def _run_doc_backlinks(
             for s, a in rows
         ]
         kept, meter = _fit_entries(entries, budget, limit)
-        out = {"action": "docs", "target": doc, "linked_from": kept}
+        out = {"action": "docs", "target": label, "linked_from": kept}
         out["meta"] = meter.as_dict()
         print(json.dumps(out, indent=2))
         return EXIT_OK, None
     if not rows:
-        print(f"dekko: no doc links to '{doc}'", file=sys.stderr)
+        print(f"dekko: no doc links to '{label}'", file=sys.stderr)
         return EXIT_OK, None
     lines = [
         f"{s.path}:{s.line}  {s.heading}"
@@ -4834,23 +4880,6 @@ def _hit_json(hit: docs_mod.SectionHit) -> dict:
     return entry
 
 
-def _locate_doc(index: MapIndex, doc: str) -> tuple[str | None, int]:
-    """Resolve a ``refs`` doc target, reporting a miss."""
-    matches = docs_mod.match_doc(index, doc)
-    if len(matches) == 1:
-        return matches[0], EXIT_OK
-    if matches:
-        print(f"dekko: '{doc}' is ambiguous; candidates:", file=sys.stderr)
-        for path in matches:
-            print(f"  {path}", file=sys.stderr)
-        return None, EXIT_AMBIGUOUS
-    print(f"dekko: '{doc}' is not an indexed doc", file=sys.stderr)
-    close = difflib.get_close_matches(doc, docs_mod.doc_paths(index), n=3)
-    if close:
-        print(f"  did you mean: {', '.join(close)}", file=sys.stderr)
-    return None, EXIT_NOT_FOUND
-
-
 def _run_refs(
     index: MapIndex,
     target: str,
@@ -4860,12 +4889,12 @@ def _run_refs(
 ) -> tuple[int, Meter | None]:
     """Execute the refs action: the code a doc (or one section) names."""
     doc, _, heading = target.partition("#")
-    path, code = _locate_doc(index, doc)
+    path, code = docs_mod.locate_doc(index, doc)
     if path is None:
         return code, None
     sections = docs_mod.sections_of(index, path, heading or None)
     if heading and not sections:
-        print(f"dekko: no section '{heading}' in {path}", file=sys.stderr)
+        docs_mod.heading_hint(index, path, heading)
         return EXIT_NOT_FOUND, None
     blocks = [_refs_block(index, at) for at in sections]
     blocks = [b for b in blocks if b["links"] or b["stale"]]
@@ -4876,10 +4905,28 @@ def _run_refs(
         print(json.dumps(doc_json, indent=2))
         return EXIT_OK, None
     if not blocks:
-        print(f"dekko: no code references in {target}", file=sys.stderr)
+        print(
+            f"dekko: no code references in {target}"
+            + _doc_links_note(index, path, sections),
+            file=sys.stderr,
+        )
         return EXIT_OK, None
     lines = [row for block in blocks for row in _refs_rows(path, block)]
     return EXIT_OK, _emit_lines(lines, budget, limit)
+
+
+def _doc_links_note(index: MapIndex, path: str, sections: list[int]) -> str:
+    """A pointer to the doc's links to other docs, which ``refs`` leaves
+    out, so "no code references" doesn't read as "links to nothing"."""
+    wanted = set(sections)
+    n = sum(
+        index.doc_edges[i].section in wanted
+        for i in index.doc_edges_out.get(path, [])
+    )
+    if not n:
+        return ""
+    noun = "link" if n == 1 else "links"
+    return f" ({n} {noun} to other docs: dekko outline {path})"
 
 
 def _refs_block(index: MapIndex, at: int) -> dict:
@@ -4910,10 +4957,22 @@ def _refs_block(index: MapIndex, at: int) -> dict:
     }
 
 
+def _candidates_text(candidates: list[str]) -> str:
+    """An unresolved link's homes, the first two then a count; the full
+    list is in ``--json``, so a row stays one short line."""
+    shown = " | ".join(candidates[:_REFS_CANDIDATES])
+    more = len(candidates) - _REFS_CANDIDATES
+    return f"? ({shown} | +{more} more)" if more > 0 else f"? ({shown})"
+
+
+# Candidates a ``refs`` row names for an ``AMBIGUOUS`` link.
+_REFS_CANDIDATES = 2
+
+
 def _refs_rows(path: str, block: dict) -> list[str]:
     rows = [f"{block['heading']} ({path}:{block['line']})"]
     for link in block["links"]:
-        target = link["target"] or "? (" + " | ".join(link["candidates"]) + ")"
+        target = link["target"] or _candidates_text(link["candidates"])
         rows.append(
             f"  {link['line']}  {link['text']} -> {target}  [{link['tier']}]"
         )

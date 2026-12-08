@@ -8,6 +8,7 @@ key into the right href for the current page, so a symbol's anchor is
 the same in either shape — only the page prefix differs.
 """
 
+import hashlib
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -23,6 +24,9 @@ from dekko.core.resolver import MODULE_CALLER_SUFFIX
 from dekko.textutil import oneline, signature
 
 _SLUG = re.compile(r"[^a-z0-9]+")
+# Longest page slug kept whole. File systems cap a name at 255 bytes;
+# this leaves room for a hash, a ``-N`` tiebreak and ``.md``.
+_SLUG_MAX = 120
 
 # File-section / symbol ordering for ``dekko map --order``.
 ORDER_MODES = ("path", "name", "fan-in")
@@ -187,6 +191,9 @@ def _dir_slugs(files: list[FileMap]) -> dict[str, str]:
     out: dict[str, str] = {}
     for directory in dict.fromkeys(_dir_of(fm.path) for fm in files):
         base = _SLUG.sub("-", directory.lower()).strip("-") or "root"
+        if len(base) > _SLUG_MAX:
+            digest = hashlib.sha1(directory.encode()).hexdigest()[:8]
+            base = f"{base[:_SLUG_MAX].rstrip('-')}-{digest}"
         slug = base
         counter = 2
         while slug in used:

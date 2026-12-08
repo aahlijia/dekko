@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from dekko.core.docs import Candidate, DocSection
 
 EXTRACTED = "EXTRACTED"
+INFERRED = "INFERRED"
 AMBIGUOUS = "AMBIGUOUS"
 
 # More homes than this for one wikilink name tells a reader nothing.
@@ -42,6 +43,9 @@ _EXT_RE = re.compile(r"\.[A-Za-z0-9]{1,8}$")
 _HTML_ID_RE = re.compile(
     r"""<[a-zA-Z][^>]*?\b(?:id|name)\s*=\s*["']([^"']+)["']"""
 )
+# An Obsidian block id: ``^id`` ending a line, alone or after text.
+_BLOCK_ID_RE = re.compile(r"(?:^|\s)\^([A-Za-z0-9-]+)\s*$")
+_HTML_PAGE_RE = re.compile(r"\.html?$", re.IGNORECASE)
 _MD_LINK_TEXT_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
@@ -64,7 +68,8 @@ class DocEdge:
         text: The link as written (path, route or wikilink name), with
             its ``#anchor`` when it has one.
         kind: ``link``, ``route`` or ``wiki``.
-        tier: ``EXTRACTED`` or ``AMBIGUOUS``.
+        tier: ``EXTRACTED``, ``INFERRED`` (one of several homes,
+            picked as the one nearest the linking doc) or ``AMBIGUOUS``.
         target: The doc linked to; empty when ``AMBIGUOUS``.
         target_section: Index of the heading the anchor names, or
             ``None`` when the link names no heading.
@@ -87,6 +92,10 @@ class Broken:
 
     text: str
     why: str
+
+
+# What one link gives: an edge, a broken link, or both.
+_Verdict = DocEdge | Broken | list[DocEdge | Broken]
 
 
 # Folders whose docs are test material (fixtures, test notes). Wider
@@ -148,6 +157,15 @@ def front_matter_routes(path: str, text: str) -> list[str]:
     return []
 
 
+def block_anchors(text: str) -> list[tuple[int, str]]:
+    """``(line, "^id")`` for each Obsidian block id in a doc."""
+    return [
+        (num, "^" + m.group(1))
+        for num, line in enumerate(text.splitlines(), 1)
+        if "^" in line and (m := _BLOCK_ID_RE.search(line))
+    ]
+
+
 def html_anchors(text: str) -> list[tuple[int, str]]:
     """``(line, id)`` for each HTML ``id``/``name`` attribute in a doc.
 
@@ -178,6 +196,8 @@ class DocTargets:
             GitHub slugs, numbered for repeats).
         titles: Doc → lowercased heading text → section index.
         slugs: Route (no slashes) → docs whose front matter claims it.
+        loose: Doc → anchor with dashes and underscores folded →
+            section index, for site generators that slug differently.
     """
 
     root: Path
@@ -188,13 +208,20 @@ class DocTargets:
     anchors: dict[str, dict[str, int]] = field(default_factory=dict)
     titles: dict[str, dict[str, int]] = field(default_factory=dict)
     slugs: dict[str, list[str]] = field(default_factory=dict)
+    loose: dict[str, dict[str, int]] = field(default_factory=dict)
+
+
+def _loose(anchor: str) -> str:
+    """Fold runs of ``-`` and ``_`` to one ``-``: devsite and Jekyll
+    slug ``Use Nightly Snapshots`` as ``use_nightly_snapshots``."""
+    return re.sub(r"[-_]+", "-", anchor)
 
 
 def build_targets(
     root: Path,
     sections: list[DocSection],
     doc_paths: list[str],
-    html_ids: dict[str, list[tuple[int, str]]] | None = None,
+    anchor_ids: dict[str, list[tuple[int, str]]] | None = None,
     routes: dict[str, list[str]] | None = None,
 ) -> DocTargets:
     """Index the docs and their headings once per resolution pass.
@@ -203,8 +230,8 @@ def build_targets(
         root: Repository root.
         sections: Every doc section, in index order.
         doc_paths: Every indexed doc.
-        html_ids: Doc → ``(line, id)`` of its HTML anchors, each
-            reaching the section that holds its line.
+        anchor_ids: Doc → ``(line, id)`` of its HTML anchors and
+            block ids, each reaching the section that holds its line.
         routes: Doc → the routes its front matter gives it.
 
     Returns:
@@ -222,22 +249,22 @@ def build_targets(
         if section.level == 0:
             continue
         _add_heading(targets, at, section)
-    _add_html_ids(targets, sections, html_ids or {})
+    _add_anchor_ids(targets, sections, anchor_ids or {})
     for doc, keys in (routes or {}).items():
         for key in keys:
             targets.slugs.setdefault(key, []).append(doc)
     return targets
 
 
-def _add_html_ids(
+def _add_anchor_ids(
     targets: DocTargets,
     sections: list[DocSection],
-    html_ids: dict[str, list[tuple[int, str]]],
+    anchor_ids: dict[str, list[tuple[int, str]]],
 ) -> None:
     starts: dict[str, list[tuple[int, int]]] = {}
     for at, section in enumerate(sections):
         starts.setdefault(section.path, []).append((section.line, at))
-    for doc, ids in html_ids.items():
+    for doc, ids in anchor_ids.items():
         spans = starts.get(doc, [])
         for line, anchor in ids:
             held = [at for start, at in spans if start <= line]
@@ -256,13 +283,19 @@ def _add_heading(targets: DocTargets, at: int, section: DocSection) -> None:
         n += 1
         name = f"{base}-{n}"
     anchors[name] = at
+    loose = targets.loose.setdefault(section.path, {})
+    loose.setdefault(_loose(base), at)
+    if section.anchor:
+        # GitHub ignores ``{#id}`` and slugs the heading with it.
+        full = slug(f"{section.heading} {section.anchor}")
+        loose.setdefault(_loose(full), at)
     titles = targets.titles.setdefault(section.path, {})
     titles.setdefault(section.heading.strip().lower(), at)
 
 
 def resolve(
     targets: DocTargets, at: int, doc: str, cand: Candidate
-) -> DocEdge | Broken | None:
+) -> list[DocEdge | Broken] | None:
     """What a link candidate means as a doc link.
 
     Args:
@@ -272,20 +305,24 @@ def resolve(
         cand: The candidate.
 
     Returns:
-        An edge, a broken link, or ``None`` when the candidate is not a
-        link to a doc (code rules take it from there) or is one that
-        resolves to nothing worth reporting.
+        The edges and broken links it gives (a link whose file exists
+        but whose heading is gone gives both), or ``None`` when the
+        candidate is not a link to a doc (code rules take it from
+        there). An empty list is a doc link worth nothing to report.
     """
     verdict = _verdict(targets, at, doc, cand)
-    if isinstance(verdict, Broken) and is_test_doc(doc):
-        # Test fixtures plant broken links on purpose.
+    if verdict is None:
         return None
-    return verdict
+    found = verdict if isinstance(verdict, list) else [verdict]
+    if is_test_doc(doc):
+        # Test fixtures plant broken links on purpose.
+        found = [v for v in found if not isinstance(v, Broken)]
+    return found
 
 
 def _verdict(
     targets: DocTargets, at: int, doc: str, cand: Candidate
-) -> DocEdge | Broken | None:
+) -> _Verdict | None:
     if cand.kind == "wiki":
         return _wiki(targets, at, doc, cand)
     if cand.kind == "route":
@@ -299,7 +336,7 @@ def _verdict(
 
 def _link(
     targets: DocTargets, at: int, doc: str, cand: Candidate
-) -> DocEdge | Broken | None:
+) -> _Verdict | None:
     base = posixpath.dirname(doc)
     options = [
         posixpath.normpath(posixpath.join(base, cand.text)),
@@ -307,8 +344,36 @@ def _link(
     ]
     hit = next((p for p in options if p in targets.docs), None)
     if hit is None:
+        hit = next(
+            (
+                page
+                for option in options
+                for page in _source_pages(option)
+                if page in targets.docs
+            ),
+            None,
+        )
+    if hit is None:
         return None
     return _edge(targets, at, cand, [hit], cand.anchor)
+
+
+def _source_pages(page: str) -> list[str]:
+    """The docs a site generator renders as ``page``.
+
+    ``a.html`` comes from ``a.md``, ``dir/index.html`` from
+    ``dir/README.md`` (mdBook), and a pretty URL ``a`` from ``a.md`` or
+    ``a/index.md``.
+    """
+    if _HTML_PAGE_RE.search(page):
+        stem = _HTML_PAGE_RE.sub("", page)
+        out = [stem + ext for ext in (".md", ".mdx", ".rst")]
+        if stem == "index" or stem.endswith("/index"):
+            out.append(stem[: -len("index")] + "README.md")
+        return out
+    if "." in page.rsplit("/", 1)[-1]:
+        return []
+    return [page + form for form in _PAGE_FORMS]
 
 
 def _own_anchor(
@@ -323,7 +388,7 @@ def _own_anchor(
 
 def _route(
     targets: DocTargets, at: int, doc: str, cand: Candidate
-) -> DocEdge | Broken | None:
+) -> _Verdict | None:
     route = cand.text
     if route.startswith("/"):
         bases = [
@@ -341,10 +406,10 @@ def _route(
         if base + form in targets.docs
     ]
     hits = list(dict.fromkeys([*pages, *_slug_hits(targets, route)]))
-    if len(hits) == 1:
-        return _edge(targets, at, cand, hits, cand.anchor)
+    if len(hits) > 1 and (home := _home(doc, hits)) is not None:
+        return _edge(targets, at, cand, [home], cand.anchor, tier=INFERRED)
     if hits:
-        return None
+        return _edge(targets, at, cand, hits, cand.anchor)
     if route.startswith("/"):
         missing = _route_should_exist(targets, route)
     else:
@@ -352,6 +417,20 @@ def _route(
     if not missing:
         return None
     return Broken(_with_anchor(route, cand.anchor), "missing")
+
+
+def _home(doc: str, hits: list[str]) -> str | None:
+    """The one route home under the linking doc's own top folder.
+
+    A docs site linking its own route means its own page, not a repo
+    folder's README that answers to the same path. A root doc has no
+    top folder, so its tie stays a tie.
+    """
+    top, sep, _ = doc.partition("/")
+    if not sep:
+        return None
+    under = [h for h in hits if h.startswith(top + "/")]
+    return under[0] if len(under) == 1 else None
 
 
 def _slug_hits(targets: DocTargets, route: str) -> list[str]:
@@ -404,15 +483,72 @@ def _route_should_exist(targets: DocTargets, route: str) -> bool:
 
 def _wiki(
     targets: DocTargets, at: int, doc: str, cand: Candidate
-) -> DocEdge | Broken | None:
+) -> _Verdict | None:
     name = cand.text
+    if not name:
+        # ``[[#Heading]]`` links within the note itself.
+        if _section_for(targets, doc, cand.anchor, wiki=True) is not None:
+            return None
+        return Broken(f"#{cand.anchor}", "no-heading")
     stem = _DOC_SUFFIX_RE.sub("", name)
     found = _wiki_targets(targets, doc, stem)
-    if found:
+    if not found:
+        return Broken(_with_anchor(name, cand.anchor), "missing")
+    if len(found) > 1:
+        pick = _nearest(doc, _without_self(doc, found, cand.anchor))
+        if pick is not None:
+            return _edge(
+                targets,
+                at,
+                cand,
+                [pick],
+                cand.anchor,
+                wiki=True,
+                tier=INFERRED,
+            )
         if len(found) > _MAX_CANDIDATES:
             return None
-        return _edge(targets, at, cand, found, cand.anchor, wiki=True)
-    return Broken(_with_anchor(name, cand.anchor), "missing")
+    return _edge(targets, at, cand, found, cand.anchor, wiki=True)
+
+
+def _shared_folders(doc: str, other: str) -> int:
+    """How many leading folders two doc paths have in common."""
+    count = 0
+    for a, b in zip(doc.split("/")[:-1], other.split("/")[:-1]):
+        if a != b:
+            break
+        count += 1
+    return count
+
+
+def _nearest(doc: str, found: list[str]) -> str | None:
+    """The one doc sharing the most leading folders with ``doc``.
+
+    A vault that keeps one copy of a note per language or section means
+    the copy beside the linking note. ``None`` when the top score is
+    shared, so the link stays a tie.
+    """
+    scores = [_shared_folders(doc, p) for p in found]
+    best = max(scores)
+    if scores.count(best) != 1:
+        return None
+    return found[scores.index(best)]
+
+
+def _without_self(doc: str, found: list[str], anchor: str) -> list[str]:
+    """The homes a tied wikilink may mean, minus the linking doc.
+
+    A bare ``[[Name]]`` in a note named ``Name`` means another page of
+    that name when one sits in the same top folder (two pages whose
+    translations collide). An anchor is left alone: a heading the note
+    itself has is evidence for a self link.
+    """
+    if anchor or doc not in found:
+        return found
+    rest = [p for p in found if p != doc]
+    if any(_shared_folders(doc, p) for p in rest):
+        return rest
+    return found
 
 
 def _wiki_targets(targets: DocTargets, doc: str, stem: str) -> list[str]:
@@ -437,7 +573,8 @@ def _edge(
     anchor: str,
     *,
     wiki: bool = False,
-) -> DocEdge | Broken:
+    tier: str = EXTRACTED,
+) -> _Verdict:
     text = _with_anchor(cand.text, anchor)
     if len(found) > 1:
         return DocEdge(
@@ -447,10 +584,12 @@ def _edge(
     if anchor and anchor.lower() != _TOP:
         section = _section_for(targets, found[0], anchor, wiki=wiki)
         if section is None:
-            return Broken(text, "no-heading")
-    return DocEdge(
-        at, cand.line, text, cand.kind, EXTRACTED, found[0], section
-    )
+            # The file link stands; only the heading is gone. The edge
+            # drops the dead anchor so no view shows a heading the link
+            # never reached.
+            edge = DocEdge(at, cand.line, cand.text, cand.kind, tier, found[0])
+            return [edge, Broken(text, "no-heading")]
+    return DocEdge(at, cand.line, text, cand.kind, tier, found[0], section)
 
 
 def _section_for(
@@ -458,13 +597,16 @@ def _section_for(
 ) -> int | None:
     """The section of ``doc`` an anchor names, if any."""
     wanted = unquote(anchor).strip()
+    if wiki:
+        # ``[[Note#Section#Subsection]]`` names the last heading.
+        wanted = wanted.rsplit("#", 1)[-1].strip()
     anchors = targets.anchors.get(doc, {})
     for key in (wanted, wanted.lower(), slug(wanted)):
         if key in anchors:
             return anchors[key]
-    if wiki:
-        return targets.titles.get(doc, {}).get(wanted.lower())
-    return None
+    if wiki and wanted.lower() in targets.titles.get(doc, {}):
+        return targets.titles[doc][wanted.lower()]
+    return targets.loose.get(doc, {}).get(_loose(slug(wanted)))
 
 
 def _with_anchor(text: str, anchor: str) -> str:

@@ -35,8 +35,9 @@ dekko query docs MapIndex            # the doc sections that name a symbol (or a
 dekko query docs docs/setup.md       # ...or, given a doc, the sections of other docs that link to it
 dekko query refs README.md#install   # the code a doc, or one of its sections, names
 dekko docs --stale                   # doc references that no longer point at code (exit 0/1)
+dekko docs --stale --kind missing    # ...only broken paths and links, as a CI gate
 dekko context run_map --budget 1500  # minimal context pack for an edit
-dekko search "retries failed http requests"  # free-text relevance search (a one-word query that is a symbol's name ranks it first)
+dekko search "retries failed http requests"  # free-text relevance search (a one-word query that is a symbol's name ranks it first; `getcwd` finds `getCwd`, `c` finds a symbol named `c`)
 dekko search "..." --scorer embedding        # optional; needs dekko[search]
 dekko search "..." --scorer both             # fuses lexical+embedding; needs dekko[search]
 dekko workset                        # one bundle for your current change
@@ -98,7 +99,9 @@ small provenance sidecar, and `map.json` is loaded only when it's
 current. On a large repo (5,000+ mapped files) both waits print a
 `note:` to stderr first: a stale map's re-map, and the regen every
 other read command does. A missing map is always announced, since the
-first build is a cold one.
+first build is a cold one. On any repo, a read command whose regen took
+longer than about 2 s says how long once it's done (`note: the stale
+map took 3.4 s to regenerate`).
 
 `diff`/`affected` compare at symbol-body-hash granularity, not a whole-file
 diff: an edit outside every symbol's body span (a trailing comment after the
@@ -522,7 +525,7 @@ of `unexplained miss`:
   1.8.2 a Java constructor reference `.map(Entry::new)`: the map
   already holds that line as a reference edge to the target (Python,
   JS/TS, Go, Java), and the row says `passed or stored as a value,
-  not called — dekko has this as a reference (see: dekko query callers
+  not called: dekko has this as a reference (see: dekko query callers
   <target>, 'referenced (not called)')`. `query callers` lists those
   references below the callers since 1.6.11. Only when the file
   could really have made that reference: it defines the target,
@@ -602,7 +605,7 @@ file keeps its own label under all three.
 a constructor of one, a Java or Kotlin line that names the type without
 constructing it reads `names the type without constructing it (a type
 position, path, generic argument, static member access, cast or class
-literal) — not a call site`: `ConfigurationPropertyName
+literal): not a call site`: `ConfigurationPropertyName
 oldName = property.getName();`, `List<Name> all`, `Name.of("a")`,
 `Name.class`, `(Name) o`, `o instanceof Name`, `new Name[3]`. It holds
 only when no occurrence of the name on the line could construct it:
@@ -623,7 +626,7 @@ reach (`private` outside its own file, Java package-private outside
 its own package, or a member of a private or package-private type), so
 a grep hit there names some other type's method. It reads `the target
 is private to its file or package (or sits in a private type), so this
-line names some other type's same-named method — not a miss`, even on
+line names some other type's same-named method: not a miss`, even on
 a `x.name(` line that would otherwise read as a qualified call. On
 spring-boot, every one of the 729 other-file `.extracting(` lines for
 the private `ItemMetadataAssert.extracting` reads this way.
@@ -634,7 +637,7 @@ repo's own `ErrorPage` in another package, `org.other.Tool.m(..)` can't
 be the repo's `Tool.m`, and `new Other.Inner()` can't be `Outer.Inner`;
 the resolver reads the written path the same way. Such a line reads
 `written through another package's or type's qualified name, so it
-names a different type — not a miss`, instead of a qualified-call
+names a different type: not a miss`, instead of a qualified-call
 label.
 
 **A site the map attributed to a same-named sibling, since 1.5.9.**
@@ -642,7 +645,7 @@ When two unrelated symbols share a bare name (a 1-arg `errorMessage(e)`
 helper and a 2-arg one elsewhere), a grep-only row for one of them
 whose `(path, line)` the map records as a call site or a value
 reference of the *other* reads `dekko attributes this line to a
-different, same-named declaration (see resolved_to) — a miss only if
+different, same-named declaration (see resolved_to): a miss only if
 that attribution is wrong`, with the sibling's id on the row
 (`resolved_to` in `--json`, `(resolved to <id>)` in text). It is an
 index fact, exact to the line, so it takes precedence over every shape
@@ -662,10 +665,10 @@ recorded on the class and on the overload its arguments pick. Since
 `resolved to another constructor of the same class (see resolved_to)`,
 and a row the map gave only to the class, from a caller whose
 arguments fit two or more overloads equally, reads `a construction
-whose arguments fit 2+ constructors of the class — recorded on the
+whose arguments fit 2+ constructors of the class: recorded on the
 class, not on one overload (see: dekko query callers <class>)`. Since
 1.8.2 a Java `X::new` line the map recorded as a reference to the
-class reads ``a constructor reference (`X::new`) — recorded on the
+class reads ``a constructor reference (`X::new`): recorded on the
 class, since the functional interface it is passed to picks the
 overload``: the reference names a constructor only when the class has
 exactly one the line can reach.
@@ -677,18 +680,18 @@ the line, and named as such:
   an interface, type alias or enum (an interface member signature,
   `readonly count?: number`, a generic parameter default, an enum
   member, any comment or string in there) reads `inside an interface,
-  type-alias or enum body — a type context, never a call site`. Not
+  type-alias or enum body: a type context, never a call site`. Not
   `class`/`struct`/`trait` bodies, which hold code. It sits below the
   comment rungs and below a recorded reference of the target (a fact
   about the target beats one about the line), above every other shape.
 - *A recursive self-call.* A bare `name(` inside the target's own span
-  reads `recursive call inside the symbol's own body — dekko records
+  reads `recursive call inside the symbol's own body: dekko records
   no self edges by design`. Decided per target: the same line is a
   plain call for a same-named sibling. Since 1.6.11 a function or
   method target's own name *mentioned* without a call inside its own
   body (`setTimeout(doRefresh, 1000)` inside `doRefresh`, a same-named
   field `self.blame` inside `fn blame`) reads `mention inside the
-  symbol's own body, not a call — never a missed caller (dekko records
+  symbol's own body, not a call: never a missed caller (dekko records
   no self edges by design)`. Only rows no more specific cause claimed;
   a type's body holds methods that are callers of their own, so not
   for types.
@@ -696,7 +699,7 @@ the line, and named as such:
   file imports the bare name from a source the map could not place in
   the repo (`import { appendFileSync } from 'fs'`) or from a repo file
   other than the target's, the row reads `this file imports a
-  different declaration of the name (see bound_to) — the resolver
+  different declaration of the name (see bound_to): the resolver
   bound the name to that import, not the target`, with the module
   string or repo path on the row (`bound_to` in `--json`, `(bound to
   fs)` in text). Applied only to rows the ladder left `unexplained` or
@@ -708,8 +711,8 @@ the line, and named as such:
   through it gets no such label and the row stays a miss.
 - *A heritage clause the map recorded.* `export class FocusEvent
   extends TerminalEvent {` on a type target whose subtype the map
-  resolved reads `heritage clause (extends/implements) the map records
-  — not a call site; see: dekko query subtypes <target>`, over any
+  resolved reads `heritage clause (extends/implements) the map records:
+  not a call site; see: dekko query subtypes <target>`, over any
   shape cause. A clause the map resolved to a same-named *sibling*
   reads as resolved elsewhere; a clause the map did not resolve keeps
   the `extends`/`implements` shape under `type position`.
@@ -722,9 +725,11 @@ decided before any rung that reads the line's shape, the same way a
 file the map skipped is: those rungs guess why the resolver missed a
 call, and the resolver never saw the file. A bare `normalizeLiveReloadPort()`
 inside a `tasks.register(...) { ... }` closure used to read
-`unexplained miss`, and `version.forAntora()` a `qualified call`. Hits
-in files dekko does not recognize at all (`README.md`, `package.json`)
-keep the labels they had.
+`unexplained miss`, and `version.forAntora()` a `qualified call`. A
+hit in a doc (`.md`, `.mdx`, `.rst`) reads `doc prose: dekko indexes
+docs for links, not calls`: the line is prose that names the symbol,
+not a call the resolver missed. Hits in other files dekko does not
+recognize at all (`package.json`) keep the labels they had.
 
 **Two file-state shapes and the leftover line shapes (JS/TS), since
 1.5.10.** A one-line rule cannot see that a line sits inside a template
@@ -744,7 +749,7 @@ of claude-code's 1,902 JS/TS files) gets no state-based cause at all.
 The line shapes that rode in with this:
 
 - A trailing comment after code (`since: number; // timestamp of last
-  mood change`) reads `comment mention — not a call site (a trailing
+  mood change`) reads `comment mention: not a call site (a trailing
   comment after code on the line)`: the name is in the comment part
   and absent from the code part, strings blanked first. JS/TS, the `#`
   grammars (Python, Bash, Ruby) and the C family.
@@ -761,15 +766,15 @@ The line shapes that rode in with this:
 - A JSX attribute `name="..."`/`name={...}` (`.tsx`/`.jsx`) reads as an
   object key does; `action={action}` keeps a bare `action` and falls
   through to the shadow pass. JSX text between `>` and `<`
-  (`<span>debug this</span>`) reads `JSX text content — literal text,
+  (`<span>debug this</span>`) reads `JSX text content: literal text,
   not a call site`; a text line with no tag on it is left alone.
 - An `abstract`/`declare` method, an interface member `name(params):
   Type;` or a `function name(params): Type;` overload with no body reads
   `a method or function signature with this name (abstract, interface
-  member or overload) — a declaration, not a call site`.
+  member or overload): a declaration, not a call site`.
 - `x.name` with no `(` after it, on a line the map records no read for,
   reads `a property access of a same-named member (`x.name`), not a
-  call — line-shape match; the map records no read at this line`, the
+  call: line-shape match; the map records no read at this line`, the
   shape twin of the tier-1 property read.
 - An alias-only re-export `export { a as b };` and a member line of a
   multi-line `export {` list read as import statements; a
@@ -804,7 +809,7 @@ grep-only rows move.
 Python since 1.8.15).**
 A second pass over whatever is still `unexplained` after every shape
 above: a use of a local declared earlier in an enclosing scope reads
-as `use of a same-named local declared earlier in an enclosing scope —
+as `use of a same-named local declared earlier in an enclosing scope:
 not a reference to the target; scope heuristic, not a parse`, with the
 declaration's own line riding on the row (`decl_line` in `--json`,
 `(declared at line N)` in text) — never a per-hit line in the cause
@@ -1030,6 +1035,32 @@ catches) still run repo-wide every time. They're a small share of the
 cost, so an incremental run's remaining floor is those plus rendering,
 not call resolution.
 
+Docs are incremental the same way. A doc whose bytes haven't changed
+reuses its parse from `parsed-docs.json`, kept beside `map.json`
+(`.dekko/parsed-docs.json`, git-ignored with the rest of `.dekko/`, or
+in the `--output` folder). A run where only docs changed rewrites just
+the doc half of `map.json`: `MAP.md`, the call graph and communities
+don't depend on docs, so they stay as they were and the summary lists
+only `map.json`. Link resolution still runs over every doc, since a
+link's target can change without its doc changing. A run with
+`--output` or `--json-output` writes everything, even when the tree's
+own map is current. `--full` re-parses every doc too.
+
+`--output DIR` (or `--json-output`) aimed outside `<root>/.dekko/`
+writes only there: `MAP.md`, `map.json` and `parsed-docs.json` go to
+`DIR`, and the tree's `.dekko/` (its `cache.json`,
+`resolved-calls.json.gz` and inner `.gitignore`) is neither created
+nor touched. The run still reads the tree's caches, so it stays
+incremental. `--exclude` still saves its globs to the tree's
+`.dekko/.dekkoignore`.
+
+A folder that git lists nothing for (one its parent repository
+ignores, or one whose own `.git` git can't read) is walked instead, so
+`dekko map` on it maps its files, honoring the folder's own
+`.gitignore`. With `--shard`, a folder whose page name would run past
+120 characters gets the first 120 plus a short hash, so deep trees
+never hit the file system's name limit.
+
 `dekko map` defaults to `--jobs 0` (all cores), the same worker choice
 the auto-regen path every read subcommand uses on a stale map has
 always made; pass `--jobs 1` explicitly if you need a sequential run
@@ -1074,6 +1105,18 @@ isolation, with no git submodule boundary of its own). A subdirectory
 that already has its own `.git` (a real git submodule) is never
 flagged, since that already marks a distinct, intentional root.
 
+Read commands follow the same rule. Run from a subdirectory of a
+mapped repo, or given `--root` pointing into one, they use the repo's
+map (paths in the output stay repo-relative) and write nothing in the
+subdirectory. MCP tools do the same with their `root` argument. A
+directory with its own map or its own `.git` is still its own root,
+and `dekko map SUBDIR --force-new-root` is the way to give a
+subdirectory a map of its own. A subdirectory with no map above it,
+up to the nearest `.git`, still gets a map built where it is.
+
+A `--root` that isn't a directory stops every command with one line,
+`dekko: root 'X' does not exist` (or `is not a directory`), and exit 2.
+
 ## Excluding files
 
 `--exclude GLOB` (repeatable) skips extra files for `dekko map`,
@@ -1094,6 +1137,10 @@ slightly different set of nested paths depending on which file it's
 in; run `dekko map --help` for the details. Skips are reported
 separately in the run summary: `excluded` for `--exclude`, `ignored`
 for `.dekkoignore`.
+
+`.dekko/.staleignore` sits beside it but is a different list: it only
+silences rows of `docs --stale` (see that section) and never excludes
+a doc from the map.
 
 ## Notes
 
@@ -1769,7 +1816,7 @@ follows the same rule with its own 200-row default.
 `--budget 0` means no cap, on every command and MCP tool that takes a
 budget. It's the way to get a whole result from the commands that are
 budgeted by default (`affected`, `workset`, `search`, `summary`,
-`orient`), and like any explicit budget it also lifts the default row
+`orient`, and `docs --stale` text), and like any explicit budget it also lifts the default row
 limit and, on `affected`/`workset`, the runner line's 20-path cap. For the lean map, whose cap never goes away, `0` means the
 default size-scaled cap. A negative budget is a usage error.
 
@@ -1925,18 +1972,31 @@ Each community row shows:
   (`core + api`), as long as the second has at least half as many as
   the first. One folder with twice the files of any other gets its
   name alone. When the files scatter, it's the last majority
-  folder plus the busiest file inside it (`app (server.py)`). Folders
-  every label starts with, like `src/myapp/`, are left off. When two
-  labels name the same folder (`analysis` and `analysis + render`),
-  each gets its busiest file added so you can tell them apart.
+  folder plus its hub: the busiest of the three `top:` files inside
+  it (`app (server.py)`), or the first `top:` file written as a path
+  when none is (`utils (bootstrap/state.ts)`). When one file carries
+  half the link weight inside a community and sits outside the
+  folders the label names, the label adds it (`markdown + slug
+  (./main.go)`). Folders every label starts with, like `src/myapp/`,
+  are left off. A folder deeper than five levels keeps its first two
+  and its last (`core/spring-boot/…/context`). When two labels name the same folder (`analysis` and
+  `analysis + render`), each gets its hub added so you can tell them
+  apart.
 - **files and symbols**, the three files with the most weight inside
   it (`top:`), and the three symbols the most other files call or
   reference (`key:`). A helper only its own file calls doesn't make
   that list, however busy it is.
 - **cohesion**: the share of its link weight that stays inside it.
   1.00 means nothing outside touches it.
-- **`spans:`** when its files sit in three or more top-level folders.
-  That's the cross-cutting subsystem `summary` can't show.
+- **`spans:`** the folders its files sit in, with file counts, when
+  three or more hold two files or more. When one folder holds them
+  all, the counts start below it (`spans in crates: project 36,
+  migrator 28, ...`); `.` counts files directly in that folder. A big
+  community with a long `spans:` line and low cohesion is held
+  together by shared helpers, not by one subsystem: the cross-cutting
+  grouping `summary` can't show. `--json` gives the folders as
+  `spans`, the folder they sit below as `spans_in`, and the counts as
+  `span_files`.
 
 After the rows come the five heaviest **bridges** (pairs of
 communities and the two files on each side that carry most of the
@@ -1944,7 +2004,9 @@ traffic between them) and the **directory mismatches**: folders whose
 files land in three or more communities. Files with no link to any
 other file are counted on the header line (`unconnected`), and groups
 under three files are folded into `small groups`. Both still answer
-`dekko communities <file>`.
+`dekko communities <file>`: a file in a folded group reads `is in no
+listed community (small group with a.md)`, naming the other files in
+its group, and a file with no links reads `(unconnected)`.
 
 On a big repo built around one shared framework, don't trust the
 biggest communities to be subsystems. Files that lean on the same
@@ -1957,8 +2019,10 @@ Tests are left out unless you pass `--tests`. That's the opposite of
 most commands (which have `--no-tests`), on purpose: shared test
 helpers call into every subsystem and would glue them into one big
 community. `--budget` (default 5000 tokens) sheds the mismatches first,
-then the bridges, then communities from the bottom. `--limit N` lists
-the first N. A map from before communities existed says so and asks
+then the bridges, then communities from the bottom. The footer's
+omitted count includes the bridges and mismatches sections. `--limit
+N` lists the first N. `--json` ignores `--budget` and `--limit` and
+lists every member file. A map from before communities existed says so and asks
 for `dekko map`.
 
 `summary` (and the `summary` MCP tool) lists the eight largest
@@ -1981,7 +2045,13 @@ dekko query cohesion src/app/big_module.py --json
 ```
 
 `FILE` is matched the same way as `query file`: exact repo-relative
-path, or any unambiguous trailing path suffix. Symbols with no call or
+path, or any unambiguous trailing path suffix. Every command that
+takes a file, folder or doc path also accepts an absolute path inside
+the repo, tidies `//`, `/./` and `a/../`, and reads `./x` and `../x`
+from the working directory when that is inside the repo, as a shell
+would. A path outside the repo is never looked up: the miss says
+`outside the repository at <root>` whether or not it exists, and a
+symlink that leads out of the repo gets a plain miss. Symbols with no call or
 reference to anything else in the file are listed separately as
 `isolated`. Two tight groups joined by a single call come out as two
 groups. Every run prints this note, in text and JSON, and no
@@ -2010,29 +2080,46 @@ and matches them against the map. It never guesses from prose: a name
 only counts inside inline code or a code block, so a word like "run"
 or "load" in a sentence never turns into a link. Docs follow the same
 `--exclude`, `.dekkoignore`, vendored-dir and size rules as code, and
-dekko's own `.dekko/` pages are skipped.
+dekko's own `.dekko/` pages are skipped. A doc the size cap drops is
+counted under `skipped: too large` with the code, and `outline` on it
+says so. `query file` on a doc points at `outline` and `query refs`,
+which read docs.
 
 ```sh
 dekko query docs MapIndex            # which sections name this symbol
 dekko query docs src/app/walker.py   # ...this file, or anything defined in it
+dekko query docs src/app/            # ...any file under this folder
+dekko query docs docs/guide.md#setup # the sections of other docs that link to this heading
 dekko query refs README.md           # every code reference in a doc, by section
 dekko query refs README.md#install   # ...one section, by heading text or GitHub anchor
 dekko docs --stale                   # references that point at nothing now
 ```
 
+A `#heading` matches the heading text, its GitHub anchor, or the text
+after a leading emoji or symbol, so `#license` finds `📜 License`. A
+heading that matches nothing lists the doc's headings. A name with no
+extension that matches no symbol but is a doc's file name
+(`query docs CONTRIBUTING`) points at that doc.
+
 Every match has a tier:
 
 | Tier | What matched |
 |---|---|
-| `EXTRACTED` | A path that exists. A `path:LINE` reference (it points at the innermost symbol holding that line). A qualified name (`MapIndex.without_tests`, `tsl::Status`) or dotted module path (`dekko.analysis.trace`) with exactly one home. A field of a known type. |
-| `INFERRED` | A bare name in inline code (`discover`) with one home, at least 4 characters long and not a common builtin. A file name with no folder (`walker.py`) that only one file has. |
-| `AMBIGUOUS` | 2 to 5 possible homes. dekko lists them and picks none. A name with more than 5 is dropped as noise. |
+| `EXTRACTED` | A path that exists. A `path:LINE` reference (it points at the innermost symbol holding that line). A qualified name (`MapIndex.without_tests`, `tsl::Status`) or dotted module path (`dekko.analysis.trace`, or `slug.Generate` for a Go package's folder) with exactly one home. A member of a type whose namesakes elsewhere can't inherit it (they have no supertype and don't define it). A symbol id as dekko prints it (`src/app/walker.py::Walker.scan`, `#2` for an overload). A field of a known type. |
+| `INFERRED` | A bare name in inline code (`generateBones`) with one home, at least 4 characters long and not a common builtin. A plain lowercase word (`provider`), a standard type name (`Result`), a member whose name isn't compound (`tab_size`, not `addListeners`) or a non-exported variable binds only in a section that also names its file, and there it picks the home in that file. A file name with no folder (`walker.py`) that only one file has. A member of a type named in two places that could both hold it. A dotted Python name that starts at a package nested in another package (`keras.utils` for `tensorflow/python/keras/utils`), since a separately installed project can share that import name. |
+| `AMBIGUOUS` | 2 to 5 possible homes. dekko lists them and picks none (`query refs` names two and counts the rest; `--json` has all). A name with more than 5 is dropped as noise. |
 
 `query docs` lists `EXTRACTED` sections first, then `INFERRED`, then
-`AMBIGUOUS`, with changelogs last. `query symbol` (and the MCP
+`AMBIGUOUS`, with changelogs last and docs under a hidden folder
+(`.github/`, `.agents/`) after the rest of their tier. Each row lists
+only the references at its own tier. `query symbol` (and the MCP
 `query_symbol` tool) adds a `docs:` line with the top three sections,
-and `context` and `workset` packs carry the top two. Those are the
-first rows a tight `--budget` drops.
+and `context` and `workset` packs carry the top two. Those lines skip
+`AMBIGUOUS` sections, which `query docs` still lists, and mark an
+`INFERRED` section with `(inferred)`. Those are the
+first rows a tight `--budget` drops. Over MCP, `query_symbol` on a doc
+path answers as `query refs`, `find_usages` on one as `query docs`, and
+`get_context_pack` on one gives both plus the doc's own doc links.
 
 Editing a doc makes the map stale, the same as editing code, so the
 next read command rebuilds it and doc answers never lag behind the
@@ -2061,12 +2148,75 @@ docs.
 Paths in prose or code blocks and bare names never count as stale. An
 unknown bare name is as likely to belong to a library as to be a
 removed function. Changelogs and release notes (`CHANGELOG*`,
-`RELEASE*`, `HISTORY*` and similar) cite old paths on purpose, so they
+`RELEASE*`, `HISTORY*` and similar, or anything under a folder named
+that way, such as `Release notes/`) cite old paths on purpose, so they
 are skipped unless you pass `--all`. Pass paths to check only some
 docs: `dekko docs --stale docs/`.
 
+The first line counts what was found:
+
+```
+dekko: 32 stale references in 14 of 274 docs (24 missing, 8 no such heading)
+```
+
+A clean run prints `dekko: no stale references in 274 docs`. The rows
+follow, grouped under each doc's path, and a footer gives the token
+estimate and how many rows a cap left out. Text output is capped at
+about 5,000 tokens by default; the footer then says `raise --budget`.
+
+- `--budget TOKENS` sets the cap; `--budget 0` lists every row.
+- `--limit N` lists at most N references; `--limit 0` prints only the
+  header and footer.
+- `--kind KIND[,KIND...]` keeps only some reasons: `missing`,
+  `no-heading`, `no-member`, `past-end`, `moved`. The header, JSON and
+  exit code then describe only those, so `docs --stale --kind missing`
+  gates CI on broken paths alone.
+
+`--json` is never capped unless you pass `--limit` or `--budget`, so a
+script sees every row. It prints `stale` (one object per row: `path`,
+`line`, `heading`, `text`, `why`, `now`), `count` (every row in scope,
+even when `stale` is capped), `docs` (how many docs were checked),
+`by_kind`, `changelogs` (rows skipped in release notes), `silenced`
+(rows the silence list hid, below) and `meta` (the usual `returned`, `total` and `truncated_by`).
+
+#### Silencing intentional rows
+
+Some stale rows are on purpose: a plan that names files it will
+create, an authoring template, a link-syntax demo. List them in
+`.dekko/.staleignore`, which you write by hand. It uses gitignore
+syntax (comments, `**`, a trailing `/` for a folder, `!` to
+re-include, a glob with no `/` matches a name at any depth), and each
+glob is matched against two things:
+
+- the doc's path, the line a row prints under (`docs/*-plan.md`,
+  `docs/.doc-examples/`);
+- the reference's target as printed, without its `#anchor`
+  (`chapterXX.md`, `first-edition/`, `Example`). A glob with a folder
+  in it only matches a target written from the repo root.
+
+```
+# .dekko/.staleignore
+docs/.doc-examples/
+docs/.conventions/
+docs/*-plan.md
+```
+
+Silenced rows leave the header, the listing, `count` and the exit
+code, so a repo whose only rows are silenced exits 0. stderr says how
+many (`dekko: note: 21 silenced by .dekko/.staleignore (--all shows
+them)`), and `--all` lists them again with the changelogs. A glob that
+matches no stale row anywhere in the map (a typo, or a doc that got
+fixed) is named on stderr: `dekko: note: .dekko/.staleignore: silences
+nothing: docs/.doc-exmples/`. A line the gitignore syntax can't parse
+makes `docs --stale` exit 2, since a silence list it can't read must
+not turn into a pass or a false failure.
+
+The file is read on every run and never makes the map stale. A new
+`.dekko/` lets git track it; in a checkout whose `.dekko/` is older,
+run `git add -f .dekko/.staleignore` once.
+
 `docs --stale` exits 0 when nothing is stale and 1 when something is,
-so it works as a CI check. It exits 2 when the map was built before
+even when a cap hides the rows, so it works as a CI check. It exits 2 when the map was built before
 docs were indexed and `--no-regen` kept it from rebuilding.
 
 ### Links between docs
@@ -2087,7 +2237,11 @@ What counts as a link to another doc:
   that holds docs, as `.md`, `.mdx`, `.rst`, `/index.*` or
   `/README.md`. A page whose front matter gives it a route of its own
   (Docusaurus `slug: /start`, Jekyll `permalink: /about/team/`) answers
-  to that route too. It counts only when exactly one doc matches.
+  to that route too. When two docs match, the one under the linking
+  doc's own top folder wins, tier `INFERRED` (`/sdk/examples` from
+  `docs/sdk/overview.mdx` reaches `docs/sdk/examples.mdx`, not
+  `sdk/examples/README.md`); otherwise the link is `AMBIGUOUS` between
+  them.
 - A Sphinx doc name: an RST `:doc:` role, or an entry in a `toctree`
   (the RST directive, or a MyST `{toctree}` block in Markdown). These
   resolve like routes. One that is relative to its doc and finds no
@@ -2095,8 +2249,14 @@ What counts as a link to another doc:
   reported `missing`. Toctree globs, `self` and URLs are skipped.
 - A wikilink, Obsidian style: `[[Note]]`, `[[folder/Note]]`,
   `[[Note#Heading]]`, `[[Note|shown text]]` and embeds `![[Note]]`.
-  A bare name matches any doc with that file name. When 2 to 5 docs
-  share it, the link is `AMBIGUOUS`; past 5 it's dropped. Wikilinks
+  A bare name matches any doc with that file name. When several docs
+  share it, the link goes to the one sharing the most leading folders
+  with the linking doc (`[[Search]]` from `fr/Plugins/Home.md` reaches
+  `fr/Plugins/Search.md`, not `en/Plugins/Search.md`), tier
+  `INFERRED`. A bare `[[Name]]` in a doc named `Name` skips itself when
+  another `Name` sits in the same top folder. When two or more stay
+  tied, the link is `AMBIGUOUS` with 2 to 5 docs and dropped past 5.
+  Wikilinks
   inside code are ignored, so a shell `[[ -f x ]]` never counts.
 - A `#heading` on any of these lands on that heading. dekko reads an
   explicit id (`## Install {#install}`, as mdBook and Pandoc write it)
@@ -2126,10 +2286,20 @@ dekko query docs docs/guide.md       # the sections of other docs that link to i
 
 When `outline` runs past `--budget` or `--limit`, it keeps every
 top-level heading first, then as many of the next level as fit, so you
-keep the shape of a long doc. `summary`
-shows its docs section on its own when docs outnumber code files.
+keep the shape of a long doc. A folder outline's `full` size counts
+its docs too. `summary`
+shows its docs section on its own when docs outnumber code files;
+otherwise it prints `docs: N files indexed (summary --docs for the doc
+section)`, and `dekko map` prints `docs: N indexed`. Its orphan list
+leaves out README and index files and tables of contents, since a
+reader starts there and nothing has to link to them; a capped list of
+entry or orphan docs ends with `+N more`. `query refs` on a doc with no
+code references counts the doc's links to other docs.
 `trace` prints each doc with the heading the link arrived at and the
-line that links onward. A broken link from a doc in a `test/`,
+line that links onward; `trace A A` prints the one doc. When there is
+no path and one end explains it, the reply says so: `(A links to no
+other doc)` or `(no doc links to B)`. An end written as a doc path
+that isn't indexed exits 3 with the closest doc names. A broken link from a doc in a `test/`,
 `tests/` or `__tests__/` folder is never reported, since test fixtures
 break links on purpose. Spec and test-plan folders (`specs/`,
 `docs/testing/`) are ordinary docs. Docs in test folders also stay

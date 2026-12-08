@@ -65,15 +65,47 @@ def test_edges_count_resolved_links_only(tmp_path: Path) -> None:
         ("Home.md", "Beta.md"): 1,
         ("Home.md", "diagram.md"): 1,
         ("Projects/Alpha.md", "Home.md"): 1,
-        ("Beta.md", "Projects/Alpha.md"): 1,
+        ("Beta.md", "Projects/Alpha.md"): 2,
         ("Orphan.md", "Home.md"): 1,
+        ("Wikiforms.md", "Beta.md"): 2,
+        ("Wikiforms.md", "Projects/Alpha.md"): 2,
+        ("Wikiforms.md", "diagram.md"): 2,
+    }
+
+
+def test_a_wikilink_picked_by_folder_counts_and_a_tie_does_not(
+    tmp_path: Path,
+) -> None:
+    index = _write(
+        tmp_path,
+        {
+            "fr/Plugins/Home.md": "# H\n[[Search]]\n",
+            "fr/Note.md": "# N\n[[Tags]]\n",
+            "en/Plugins/Search.md": "# S\n",
+            "fr/Plugins/Search.md": "# S\n",
+            "fr/Edit/Tags.md": "# T\n",
+            "fr/Plugins/Tags.md": "# T\n",
+        },
+    )
+
+    tiers = {e.tier for e in index.doc_edges}
+    assert tiers == {"INFERRED", "AMBIGUOUS"}
+    assert DocGraph.from_index(index).edges == {
+        ("fr/Plugins/Home.md", "fr/Plugins/Search.md"): 1
     }
 
 
 def test_orphans_have_no_doc_linking_to_them(tmp_path: Path) -> None:
+    graph = DocGraph.from_index(_index(tmp_path, "docvault"))
+
+    assert graph.orphans == ["Orphan.md", "Wikiforms.md"]
+
+
+def test_a_readme_or_contents_page_is_never_an_orphan(tmp_path: Path) -> None:
     graph = DocGraph.from_index(_index(tmp_path, "docsite"))
 
-    assert graph.orphans == ["README.md", "docs/SUMMARY.md"]
+    assert graph.orphans == []
+    assert {"README.md", "docs/SUMMARY.md"} <= set(graph.entries)
 
 
 def test_entry_docs(tmp_path: Path) -> None:

@@ -9,6 +9,466 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-08
+
+### Added
+- **`docs --stale` counts what it found and caps its listing.** The
+  first line now gives the total, how many docs it covers and a count
+  per kind (`dekko: 32 stale references in 14 of 274 docs (24 missing,
+  8 no such heading)`). New flags: `--kind missing,no-heading` keeps
+  only some reasons (header, JSON and exit code follow), `--limit N`
+  caps the rows (`0` prints only the counts) and `--budget TOKENS`
+  caps the text, which now defaults to about 5,000 tokens with a
+  `raise --budget` footer; `--budget 0` lists everything. `--json` stays
+  whole unless capped and gains `docs`, `by_kind`, `changelogs` and
+  `meta`.
+- **`.dekko/.staleignore` silences intentional `docs --stale` rows.**
+  A hand-written gitignore-style list; each glob matches a row's doc
+  path or the target it names, so plan docs, templates and link-syntax
+  demos stop failing the check. Silenced rows are counted on stderr and
+  in JSON (`silenced`), `--all` lists them, a glob that silences
+  nothing is named, and an unreadable line exits 2. New `.dekko/`
+  folders let git track the file; in an existing one run
+  `git add -f .dekko/.staleignore` once.
+- **`query docs` takes a heading or a folder.** `query docs
+  guide.md#setup` lists the sections of other docs whose links land on
+  that heading, and `query docs src/app/` lists the sections naming any
+  file under that folder. A `#heading` (here and in `query refs`) also
+  matches the text after a leading emoji, so `#license` finds
+  `📜 License`, and a heading that matches nothing lists the doc's
+  headings. `query docs CONTRIBUTING`, when no symbol has that name,
+  points at `CONTRIBUTING.md`.
+- **Doc counts show up where docs are hidden.** `dekko map` prints
+  `docs: N indexed`, and a `summary` that leaves its docs section out
+  prints `docs: N files indexed (summary --docs for the doc section)`
+  (JSON `docs_not_shown`).
+- **`communities` rows count the files in each folder they span.**
+  `spans: utils 190, bridge 25, services 23, tools 21, hooks 15` says
+  what a group held together by shared helpers holds. Folders with one
+  file are left out, and when one folder holds the rest the counts
+  start below it (`spans in crates: project 36, migrator 28, ...`), so
+  a repo with everything under one top folder gets the line too. In
+  `--json`, `spans` keeps its shape (a list of folder names, now the
+  ones the line shows), `spans_in` names the folder they sit below
+  (`""` at the top) and the new `span_files` maps each folder to its
+  file count.
+
+### Fixed
+- **`map --output DIR` writes only to `DIR`.** It used to create the
+  tree's `.dekko/` and overwrite its extraction and resolve caches
+  (`cache.json`, `resolved-calls.json.gz`) as well; now the tree is
+  left alone. It also wrote nothing at all when the tree's own map was
+  current (`unchanged ... nothing written`); it now always writes the
+  map to `DIR`.
+- **A folder git ignores can be mapped.** `dekko map` on a folder its
+  parent repository ignores (or whose `.git` git can't read) found no
+  files; it now walks the folder.
+- **Deep folders shard.** `map --shard always` on a deeply nested tree
+  failed with `File name too long`; a page name over 120 characters is
+  now cut and given a short hash. Shorter names don't change.
+- **Reads from a subdirectory use the repo's map.** Running a read
+  command from a subdirectory of a mapped repo, or with `--root` (or an
+  MCP tool's `root`) pointing into one, used to build a second map in
+  that subdirectory that saw only part of the code. It now answers from
+  the repo's map and writes nothing there. A directory with its own map
+  or its own `.git` is still its own root.
+- **A missing `--root` gets one message.** Every command now prints
+  `dekko: root 'X' does not exist` (or `is not a directory`) and exits
+  2, instead of a different error per command.
+- **Absolute and untidy paths name the file.** `outline`, `query`,
+  `context`, `deps`, `communities`, the doc commands and the MCP tools
+  now accept an absolute path inside the repo (as Read and Grep print
+  it), `pkg//x.go`, `pkg/./x.go` and `a/../x.go`; `./x` and `../x`
+  count from the working directory when that is inside the repo. Before,
+  each of these was a miss.
+- **Paths outside the repository are never probed.** A miss on
+  `/etc/passwd`, `~/.ssh` or `../../x` used to say whether the path
+  existed; it now says `outside the repository at <root>`, the same
+  either way, and a symlink that leads out of the repo gets a plain
+  miss. On Windows a path like `/etc/passwd`, with no drive letter,
+  counts as outside too.
+- **Release-note folders count as changelogs.** A doc under a folder
+  named like a changelog (`Release notes/v0.5.0.md`, `releases/2024.md`)
+  is now skipped by `docs --stale` unless `--all` is given, and ranks
+  last in `query docs`, the same as a `CHANGELOG.md`. Before, only the
+  file name was checked.
+- **More Obsidian wikilink forms resolve.** `[[#Heading]]` now links
+  within the note itself instead of reporting the empty note name as
+  missing; `[[Note\|alias]]` (a pipe escaped inside a table) splits its
+  alias like `[[Note|alias]]`; `[[Note#Section#Subsection]]` lands on
+  the last heading; and `[[Note#^block-id]]` lands on the section
+  holding that block id. `[[text]](https://...)`, a Markdown link whose
+  text has brackets, is no longer read as a wikilink. On a large vault
+  this removes thousands of false `docs --stale` rows.
+- **Links written for the rendered site reach their docs.** A link to
+  the built page (`ch04-01-ownership.html#the-stack`, `sub/index.html`
+  for `sub/README.md`) or a pretty URL with no extension (`./setup`,
+  `./guide/`) now links the doc it is built from, so an mdBook or
+  docs-site repo gets its doc graph and doc communities. A `.html` link
+  with no source doc behind it is never reported as missing.
+- **A link whose heading is gone still links its doc.** `[x](b.md#gone)`
+  reports `no such heading` as before, and now also keeps the link to
+  `b.md` (shown without the dead anchor), so the doc graph doesn't lose
+  it. Docs in test folders keep these links too, still with no row.
+- **Links wrapped across two lines are read.** `[Agent\nProfiles](./x.md)`
+  links from its second line instead of being skipped.
+- **Broken links to files are reported wherever they point.** A
+  Markdown link whose target exists nowhere (`[a](NOPE.md)`,
+  `[b](./guide/x.md)` with no `guide/` folder, `![i](./img/gone.png)`,
+  a reference definition `[x]: old.md`) is now a `missing` row in
+  `docs --stale`; before, only links into an existing folder counted.
+  Links that leave the repo (`../other/x.md`), pages a source checkout
+  can't hold (`x.html`, `./pretty-page`) and bare file names found
+  anywhere in the repo (`![v](pic.png)` for `media/pic.png`) stay
+  quiet. A footnote definition (`[^1]: See.`) is no longer read as a
+  link.
+- **More heading anchors resolve.** Kramdown ids (`## T {:#x}`,
+  `## T {: #x}`) work like `{#x}`, and `#t-x` reaches that heading too.
+  An anchor slugged with underscores (`#use_nightly_snapshots`) reaches
+  `## Use Nightly Snapshots`. A heading inside a blockquote
+  (`> ### Note`) is now a section links can point at.
+- **Headings are read more like GitHub renders them.** `# comment`
+  lines in a code block inside a blockquote and a lone `-` between list
+  items are no longer headings, and a one-line ```` ```code``` ```` span
+  no longer opens a code block that hides the headings after it. A
+  Setext heading (text underlined with `===` or `---`) that wraps over
+  several lines keeps all of its text.
+- **C++ classes defined out of line with a qualified name.** A class
+  declared inside another and defined later as `class Op::Dataset :
+  public Base {..}` is now a class symbol named `Op.Dataset` under its
+  namespaces, with its members, fields and base classes. Before, the
+  class had no symbol, its members carried a broken `Op::Dataset`
+  owner, and `query subtypes Base` missed it. Template scopes
+  (`Outer<T>::Inner`) and nested classes inside such a head work the
+  same way. Symbol ids of those members change from `Op::Dataset.f` to
+  `Op.Dataset.f`, so notes anchored to the old ids need re-anchoring.
+- **C++ files under `namespace a::b {` no longer read another class's
+  nested type by its bare name.** A call such as `d->add_input()` on a
+  `NodeDef*` there could land on an unrelated class's method through a
+  same-named type nested in some other class.
+- **C++ nested namespace definitions.** Code inside `namespace a::b {`
+  is now named `a.b.X`, the same as code inside `namespace a {
+  namespace b {`. Before, its symbols carried a broken `a::b.X` owner,
+  so qualified calls and lookups by the dotted name could miss them.
+  Symbol ids under such namespaces change from `a::b.X` to `a.b.X`, so
+  notes anchored to the old ids need re-anchoring.
+- **Java calls through a type's name reach that type.** `EndpointId.of("x")`,
+  `ValueProcessor.of(..)` and `Sub.helper()` (a static inherited from
+  `Sub`'s superclass) now resolve to the named type's own or inherited
+  methods, picked among its overloads by argument count, when the file
+  declares the type, imports it by name, or shares its package. Before,
+  a type with overloads got no callers at all, and some calls landed
+  on another class's same-named method. A call through an interface's
+  name never goes to an implementor, and `System.getProperty(..)` is
+  not read as some nested in-repo `System` type.
+- **Java nested types inherited from a superclass work as call
+  qualifiers.** Inside `class Help extends Command`, `Options.none()`
+  now resolves to `Command.Options.none`, the way `new Options()`
+  already read; an enclosing class's own nested type is preferred too.
+  Before, such calls had no callers or landed on another `Options`.
+- **Java calls on an inline `new X(..)` follow `X`.** `new
+  ApplicationContextRunner().withConfiguration(..)` now reaches the
+  inherited `withConfiguration`, and a call on a construction of an
+  outside type (`new ClassPathResource(..).getContentAsString()`) is
+  external instead of landing on a same-named in-repo method. Calls on
+  an anonymous class (`new X() { .. }.m()`) are left as before.
+- **Literal arguments pick among a Java class's same-count overloads.**
+  When one class owns every in-repo method of a name and two or more
+  of its overloads take the written argument count, an argument that
+  visibly can't be passed to a parameter now rules that overload out:
+  `doesNotHaveBean(X.class)` picks `doesNotHaveBean(Class<?>)` over
+  `doesNotHaveBean(String)`, `zip.getEntry(0)` picks `getEntry(int)`,
+  and a lambda or method reference is never passed as `Object`. A
+  name's declared type counts too (`String name`). Before, these calls
+  stayed ambiguous; constructors already worked this way.
+- **Java lambdas after `X.class` know their parameter's type.** In
+  `isInstanceOfSatisfying(Foo.class, (f) -> f.bar())`, Gradle's
+  `tasks.register(name, Foo.class, (task) -> ..)` and Reactor's
+  `onErrorMap(Foo.class, (ex) -> ..)`, the lambda's untyped parameter
+  is now read as a `Foo`, so calls on it reach `Foo`'s methods, or go
+  external when `Foo` is outside the repo. Before, they could land on
+  any in-repo method with the same name. Only a one-parameter lambda
+  passed last to a method call counts; constructors are left alone.
+- **JS/TS imports of npm packages stay outside the repo.** An import
+  like `import { context } from "@opentelemetry/api"` or `import fs
+  from "fs/promises"` was read as in-repo whenever the repo had a file
+  named `api` or `promises`, so `context.active()` or `fs.writeFile()`
+  landed on the repo's one `active` or `writeFile`. A non-relative
+  import that reaches no repo file is now external, unless a
+  `paths` key in any `tsconfig*.json` or `jsconfig*.json` could name it
+  (or it starts with `~`, `#` or `@/`), in which case it is read as
+  before.
+- **Calls on JS/TS variables follow the type their declaration names.**
+  `const gate = new FlushGate()` then `gate.enqueue(..)` now reaches
+  `FlushGate.enqueue` instead of staying ambiguous among every
+  `enqueue`, and a call on a variable holding an outside type
+  (`const m = new Map()`, `let c: AbortController | undefined`,
+  `const r = await fetch(u)`, `x as Foo`) is external instead of
+  landing on a same-named in-repo method. Locals and module-level
+  variables both count; an inner declaration, loop variable or
+  parameter of the same name hides the outer one.
+- **A property of an outside JS/TS type stays outside.**
+  `c.signal.throwIfAborted()` on an `AbortController`,
+  `this.page.keyboard.type()` on puppeteer's `Page` and
+  `terminal.shellIntegration.executeCommand()` on a vscode `Terminal`
+  are now external instead of landing on a same-named in-repo method.
+  A call partway through the chain, or an outside type with type
+  arguments, is read as before. A parameter typed `URL` is no longer
+  mistaken for a generic type parameter.
+- **A bare JS/TS call reaches the nested function its scope declares.**
+  Two sibling closures that each declare `function poll()` and call it
+  now each reach their own `poll` instead of leaving both calls
+  ambiguous (and both helpers listed by `unused`), and a nested
+  recursive `walk()` is no longer sent to other files' `walk`s. With no
+  nested declaration in scope, the file's one top-level function of
+  that name takes the call. `let`/`var` helpers and object-literal
+  members are read as before. Nested JS/TS functions carry a new
+  `scope` key (the lines of the block declaring them) in `map.json`.
+- **JS/TS `.keys()`, `.entries()`, `.values()` and `.normalize()` are
+  built-ins.** On a receiver dekko can't type (a `Map`, `Set`, array or
+  string), these calls are now external instead of landing on the
+  repo's one class with a `keys()` method or going ambiguous among
+  every repo `normalize`. A receiver typed as an in-repo class still
+  reaches its own method. Other languages are unchanged.
+- **A TS `private` method is not reached through another file's
+  local.** `request.reject(..)` on an untyped local in another file no
+  longer lands on the repo's one `private reject()`, which TypeScript
+  would reject; the call is external, or goes to another candidate.
+  Calls inside the class's own file, from test files, and through a
+  parameter keep their edges. TS `private` methods now carry
+  `visibility: "private"` in `map.json`.
+- **TS type-alias members are fields.** The direct members of `type
+  Ctx = { cache: FileStateCache }` are now recorded like an
+  interface's, so `ctx.cache.get(..)` reaches `FileStateCache.get`
+  instead of staying ambiguous among every `get`.
+- **A typed Rust receiver no longer reaches into a crate its own crate
+  can't use.** `self.sender.as_ref().unwrap()` on an `Option` field no
+  longer lands on another crate's `enum Option`, and a `dyn Trait` call
+  no longer dispatches to an implementor in a crate the caller doesn't
+  depend on. Such a call is external, or keeps only the candidates its
+  crate can reach.
+- **Rust `self` on an outside type, and Rust `this`, stay outside.**
+  `self.get_mut(key)` in `impl MergeFrom for collections::HashMap<K, V>`
+  (or for `Vec<u8>`, `serde_json::Value`) is now external instead of
+  landing on the repo's one `get_mut`. A repo trait implemented for the
+  outside type still keeps its edge. In Rust, `this` is an ordinary
+  variable (a closure parameter, a `match` binding), so
+  `this.get_mut(key)` no longer reaches the repo's one `get_mut`, and
+  `this.clone()` is external instead of ambiguous.
+- **A Rust call on a number stays outside.** `(x - 1.0).abs()`,
+  `(a as i16 - b as i16).abs()`, `2u64.pow(n)` and `4.try_into()`,
+  also inside `assert!`, are now external instead of landing on the
+  repo's one `abs`, `pow` or `try_into` (gpui's `Pixels.abs` and
+  `ElementId.try_into` on zed). A receiver counts as a number when it
+  is a literal, an `as` cast to a number type, or arithmetic that
+  visibly yields one. A repo trait implemented for a number type still
+  takes the call.
+- **Rust `try_into()` on an untyped value is std's.** With no type for
+  the receiver, `bytes[0..4].try_into()`, `n.try_into()` and
+  `StaticColorScaleSet { .. }.try_into()` no longer land on the repo's
+  one `try_into` (gpui's `ElementId`, on zed); they are external. A
+  receiver typed as the repo type still reaches its method.
+- **A C/C++ class defined in a source file is that file's own.** Only
+  the file that defines a class can name it, so a call in another file
+  no longer lands on a member of a class some `.cc` file defines (with
+  or without an unnamed namespace), or constructs it: `type.
+  getElementType()` across tensorflow's MLIR code no longer reaches
+  `MlirTensor.getElementType`, and an xnnpack test's `shape_rng()`
+  lambda no longer reaches another test's. A class a header defines
+  keeps its callers, and a call through a base-typed receiver still
+  reaches an implementor a source file defines. An override in such a
+  class that was reached only by its name from another file loses that
+  caller until the receiver's type is read; `unused` lists it, and
+  `unused --dispatch` marks most of them as possible dispatch targets.
+- **Python `self` no longer lands on an unrelated class.** When a
+  class's base can't be read (`class T(tf.test.TestCase)`), or `self`
+  is a parameter outside any class (a decorator's wrapper, a generated
+  test function), `self.skipTest(..)` no longer reaches the repo's one
+  `skipTest` on some other test class; it is external. The class's own
+  methods and those of the bases the map does read keep their edges,
+  and outside a class a method in the same file still counts. In a
+  `.py` file `this` and `Self` are ordinary names, so `this.get()` no
+  longer reaches the repo's one `get`.
+- **A call through a base type isn't settled by the caller's file.**
+  When a typed receiver reaches a method only through its type's
+  implementors, a pick of the implementor the caller's own file defines
+  (directly, or through the file's own header) is now an ambiguous row
+  among the implementors: `input->output_dtypes()` in a tensorflow
+  dataset kernel no longer lands on that kernel's own `Dataset`, since
+  `input` is usually another dataset. A test file keeps the pick, as a
+  test usually calls its own fake through the base.
+- **A bare C/C++ call doesn't pick a nested type it can't see.** C++
+  finds a type nested in a class by its bare name only inside that
+  class, a class derived from it, or a file defining its members. A
+  bare call elsewhere (gmock's `Field(&T::x, ..)`, mlir's
+  `Builder(context)`) no longer lands on such a type or its
+  constructor when another candidate exists; the call is ambiguous
+  among its candidates instead. With no other candidate the pick
+  stands.
+- **`trace` between docs answers more cases.** An end written as a doc
+  path that isn't indexed now says `is not an indexed doc` with the
+  closest names (exit 3) instead of a usage error, `trace A A` prints
+  the one doc instead of `no link path`, and `no link path` says why
+  when one end has no links out or none in.
+- **`query docs <folder>` no longer says the folder holds no mapped
+  files** when it does, and `query docs README.md#heading` no longer
+  looks the whole string up as a symbol.
+- **Docs get the right reply when a code command misses them.**
+  `query file TESTING.md` (and `cohesion`) on an indexed doc now says
+  it is a doc and points at `outline` and `query refs`, and no reply
+  says a doc is unmapped because `no grammar maps .md files`: a
+  symlinked doc says it's a symlink, and an ignored one says so.
+- **A doc over `--max-file-size` is counted.** `dekko map` now lists it
+  under `skipped: too large` with the code the cap drops, and `outline`
+  on it names the size cap, instead of the doc vanishing silently.
+- **`communities <file>` names a small group's members.** A file in a
+  group too small to list read `(unconnected)` when its group's links
+  stayed inside the group; it now reads `(small group with b.md)`.
+- **`sanity` labels doc lines as doc prose.** A grep hit in a `.md`,
+  `.mdx` or `.rst` file reads `doc prose: dekko indexes docs for links,
+  not calls` instead of `unparsed-language file`.
+- **A folder outline sizes its docs.** The `full ≈` figure counted only
+  the code files, so a docs folder read `(2258%)`; it now adds the docs
+  it lists.
+- **A community label's file is one of its `top:` files.** The file a
+  label adds is now the first `top:` file inside the folder it names,
+  else the first `top:` file, written as a short path when it sits
+  outside the folders the label names (`hooks + utils
+  (state/AppState.tsx)`, not `(AppState.tsx)`). A community held
+  together by one file outside its folders, carrying half the link
+  weight inside it, names that file (`markdown + slug (./main.go)`).
+  Doc communities follow the same rule.
+- **Community labels show folders up to five levels deep in full.**
+  `tensorflow/lite/delegates/gpu/common` was cut to
+  `tensorflow/lite/…/common`, and the middle that was cut was often the
+  part that named the subsystem. Deeper folders still keep their first
+  two levels and their last.
+- **`search` finds a name typed in lowercase with its words run
+  together.** `search getcwd` found nothing for `getCwd`, and
+  `websocket` nothing for `WebSocketTransport`, because the query is one
+  term and the name splits into two. A name's adjacent words now also
+  match joined, at word boundaries only, so `cat` still does not match
+  `location`. MCP `search_code` gets the same. Rankings of other
+  queries can shift slightly, mostly in the bottom places of the top
+  10, and the first `--scorer embedding` run re-embeds every symbol
+  once.
+- **`search` finds a symbol named by a one-letter or stopword query.**
+  `search c` found nothing although the repo defines `c(r, g, b)`,
+  since one letter is too short to score and stopwords (`find`, `use`)
+  are dropped. A query left with no searchable word now lists the
+  symbols of exactly that name, ignoring case. MCP `search_code` gets
+  the same.
+- **`search` with no matches no longer calls the result
+  "low-confidence".** When nothing matched and test files were left
+  out, the note now says how many test-file symbols were not searched
+  and still suggests `--include-tests`, since the only match can sit in
+  a test file.
+- **A wikilink whose name several notes share goes to the nearest
+  one.** In a vault that keeps a copy of each note per language or
+  section, `[[Search]]` from `fr/Plugins/Home.md` was `AMBIGUOUS`
+  between `en/` and `fr/` (and dropped with no trace past 5 homes), so
+  translated sections linked nothing and sat outside every doc
+  community. The link now goes to the one note sharing the most leading
+  folders with the linking note, tier `INFERRED`; a link still tied
+  stays `AMBIGUOUS`. A bare `[[Name]]` in a note named `Name` goes to
+  the other page of that name in the same top folder when there is
+  one. `trace`, `communities --docs`, `summary` and `outline` now count
+  `INFERRED` doc links. On obsidian-help `AMBIGUOUS` doc links fall
+  from 5,207 to 187; `docs --stale` gains 184 `no such heading` rows
+  from links that now reach a note.
+- **A docs-site route two pages answer to is no longer dropped.**
+  `/sdk/examples` matching both `docs/sdk/examples.mdx` and
+  `sdk/examples/README.md` linked nothing. It now goes to the page
+  under the linking doc's own top folder, tier `INFERRED`, or, when
+  that doesn't decide it (a root doc, or two page forms in one folder),
+  becomes an `AMBIGUOUS` link listing both, which `query docs` shows
+  on each.
+
+### Changed
+- **A clean `docs --stale` run says so.** It prints `dekko: no stale
+  references in N docs` instead of nothing; the exit code is still 0.
+- **Bare names in docs link only on evidence.** A name in inline code
+  with no path or owner (`` `provider` ``, `` `Result` ``,
+  `` `vim_mode` ``) used to link to any repo symbol of that name, so
+  ordinary words, settings keys and standard types read as references.
+  Now a plain lowercase word, a standard library type name, a member
+  whose name isn't compound (`tab_size`, unlike `addListeners`) or a
+  non-exported variable links only when the same section also names
+  the symbol's file, and then to the symbol in that file. A class's own
+  constructors no longer count as extra homes, so a Java class with
+  several constructors links as one class. A bare `main` never links.
+  On one line, a bare name now sorts after a path in the map.
+- **`docs:` lines show only what the map is sure of.** The `docs:` line
+  of `query symbol`, `context` and `workset` no longer lists a section
+  whose mention could mean several symbols (`query docs` still lists
+  it), and marks a section found by name alone with `(inferred)`. In
+  `query docs`, a row lists only the references at its own tier, and
+  docs under a hidden folder (`.github/`, `.agents/`) rank after the
+  other docs of their tier.
+- **Qualified names in docs get the right tier more often.**
+  `Rectangle::square` stays `EXTRACTED` when another `Rectangle` in the
+  repo has no supertype and no `square`, since that one can't hold the
+  member. A dotted Python name that starts at a package nested inside
+  another package (`keras.utils` in a repo that vendors
+  `tensorflow/python/keras/`) is now `INFERRED`: a separately installed
+  project can share that import name. A short module name such as
+  `resolver.link` stays `EXTRACTED`.
+- **Docs can name a symbol by its dekko id.** Inline code such as
+  `` `src/app/walker.py::Walker.scan` `` (or `...#2` for an overload)
+  now links that symbol instead of just the file. A member the file no
+  longer has is a `no such member` row in `docs --stale`; a file that
+  isn't mapped is judged as a path. Rust and C++ paths like
+  `std::fs::read` are unaffected.
+- **Go package-qualified names in docs link.** `` `slug.Generate` ``
+  now finds `Generate` in the `slug/` package folder, whichever of its
+  files defines it, and links it as `EXTRACTED`. Inside a code block, or
+  when two folders are named `slug`, it stays `INFERRED`.
+- **A slow stale-map regen says how long it took.** A read command that
+  had to regenerate a stale map for more than about 2 s now prints
+  `note: the stale map took N s to regenerate` to stderr, so a pause
+  before the answer has a reason. Before, only repos with 5,000+ mapped
+  files got a note.
+- **`sanity` cause labels use a colon.** Every cause label now
+  separates its two halves with a colon instead of a dash
+  (`comment mention: not a call site ...`), matching the doc-prose
+  label. A script that matches a label's full text needs the new form;
+  the first half of each label is unchanged.
+- **`summary --docs` lists are shorter and say what they cut.** README
+  and index files and tables of contents no longer count as orphan
+  docs, since a reader starts there. The entry and orphan lists end
+  with `+N more` when the 5-row cap cuts them, and JSON gains
+  `entries_total`.
+- **`query refs` rows for unresolved links stay short.** An
+  `AMBIGUOUS` row names two candidates and counts the rest
+  (`? (a | b | +3 more)`); `--json` still lists them all. A doc with no
+  code references now says how many links to other docs it has.
+- **MCP tools take a doc path.** `query_symbol` on `README.md` (or
+  `README.md#install`) lists the code that doc or section names,
+  `find_usages` lists the sections of other docs that link to it, and
+  `get_context_pack` gives both plus the doc links it makes. A target
+  that names a symbol is still that symbol, and a doc path that names
+  nothing says `is not an indexed doc` with the closest doc names
+  instead of listing unrelated symbols. No new tools.
+
+### Performance
+- **Doc parsing is about 2.5x faster.** Lines and words that can't hold
+  a link, an inline code span or a path now skip those patterns, so
+  every `dekko map` on a docs-heavy repo spends less time reading
+  prose. The map is the same as before.
+- **A doc-only edit no longer re-maps the code.** When only docs
+  changed since the last `dekko map`, the run re-indexes the docs and
+  rewrites just their part of `map.json`; `MAP.md`, the call graph and
+  the caches stay, and the summary lists only `map.json`. On a large
+  Rust repo a doc edit's map went from about 14 s to about 3 s. An
+  unchanged run also starts faster, since it no longer loads the whole
+  map to check it.
+- **Unchanged docs aren't parsed again.** Each doc's parse is kept in
+  `.dekko/parsed-docs.json` (git-ignored like the rest of `.dekko/`, or
+  beside the map with `--output`), keyed on the doc's content, so a
+  `dekko map` re-parses only the docs that changed. On a docs-heavy
+  repo every map run gains from this, code edits included. `--full`
+  still re-parses everything.
+
 ## [1.13.0] - 2026-11-19
 
 ### Added

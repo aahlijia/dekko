@@ -139,6 +139,30 @@ def _raw_terms(text: str) -> list[str]:
     return terms
 
 
+def name_joins(name: str) -> list[str]:
+    """Every run of two or more adjacent words of ``name``, joined.
+
+    ``getCwd`` tokenizes to ``get``, ``cwd``, so a query typed as one
+    lowercase word (``getcwd``) shares no term with it. Adding the joins
+    to a name's searchable text lets that word match the name it spells,
+    and only at word boundaries: ``websocket`` matches
+    ``WebSocketTransport`` but no name that merely contains the letters.
+
+    Args:
+        name: A symbol name in any case style.
+
+    Returns:
+        Lowercased joins, shortest runs first; empty for a one-word
+        name.
+    """
+    words = [w.lower() for w in _WORD_RE.findall(name)]
+    return [
+        "".join(words[i : i + n])
+        for n in range(2, len(words) + 1)
+        for i in range(len(words) - n + 1)
+    ]
+
+
 def normalize_terms(text: str) -> list[str]:
     """Split text into lowercase, identifier-aware search terms.
 

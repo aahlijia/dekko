@@ -22,13 +22,12 @@ from dekko.core import languages
 from dekko.render.mapfile import MapIndex
 from dekko.core.model import TYPE_KINDS, Symbol
 from dekko.analysis.query import NO_ROW_LIMIT, paths_matching
-from dekko.source import read_lines, unmapped_reason
+from dekko.source import read_lines, repo_path, unmapped_reason
 from dekko.textutil import (
     Meter,
     estimate_tokens,
     fit_to_budget,
     oneline,
-    strip_dot_slash,
 )
 
 EXIT_OK = 0
@@ -155,6 +154,20 @@ def _full_tokens(root: Path | None, path: str) -> int:
     if root is None:
         return 0
     return estimate_tokens("\n".join(read_lines(root, path)))
+
+
+def _size_tokens(root: Path | None, path: str) -> int:
+    """A file's token cost from its size alone, ~4 bytes a token.
+
+    For a folder's docs: a vault holds thousands, and tokenizing each
+    one tripled the time of ``outline .`` for a figure shown as ``≈``.
+    """
+    if root is None:
+        return 0
+    try:
+        return (root / path).stat().st_size // 4
+    except OSError:
+        return 0
 
 
 def _pct(part: int, full: int) -> str:
@@ -359,7 +372,9 @@ def _render_text_dir(
     print(banner)
     for row in kept:
         print(row)
+    # The rollup lists docs too, so reading the folder means them as well.
     full = sum(_full_tokens(root, fo.path) for fo in outlines)
+    full += sum(_size_tokens(root, d.path) for d in docs or [])
     complete = estimate_tokens("\n".join([banner, *rows]))
     size = _size_line(full, meter.tokens, meter, complete, noun="rows")
     if size:
@@ -467,7 +482,7 @@ def run(
     Returns:
         Process exit code.
     """
-    target = strip_dot_slash(target)
+    target = repo_path(root or index.root_dir, target)
     matches = paths_matching(index, target)
     if len(matches) > 1:
         print(f"dekko: '{target}' is ambiguous; candidates:", file=sys.stderr)

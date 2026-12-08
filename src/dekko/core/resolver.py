@@ -149,6 +149,7 @@ from dekko.core.model import (
 )
 
 _SELF_RECEIVERS = {"self", "this", "Self", "cls"}
+_PY_SELF_RECEIVERS = ("self", "cls")
 _PATH_SPLIT = re.compile(r"::|\.|/")
 _INDEX_STEMS = {"__init__", "mod", "lib", "index"}
 # Languages whose imports are whole-*file* (``#include``), not
@@ -1890,6 +1891,11 @@ def _resolve_ref(
         if len(alias) == 1 and alias[0].id != caller_id:
             edges.setdefault((caller_id, alias[0].id), set()).add(ref.line)
         return
+    lexical = _js_lexical_target(ref, by_name_path)
+    if lexical is not None:
+        if lexical.id != caller_id:
+            edges.setdefault((caller_id, lexical.id), set()).add(ref.line)
+        return
     same_file = by_name_path.get((ref.name, ref.path), [])
     caller = symbols_by_id.get(ref.caller_id or "")
     member = _java_member_type(ref, caller, ctx) if ctx is not None else None
@@ -3110,6 +3116,8 @@ def _resolve_call(
     walk = _call_walk(call, caller, ctx)
     if _settled_before_lookup(
         call, caller_id, walk, ctx, file_imports, edges, external
+    ) or _settled_by_scope(
+        call, caller_id, by_name_path, index, edges, ambiguous
     ):
         return
 
@@ -3158,24 +3166,30 @@ def _resolve_call(
         candidates = scoped.candidates
         same_file = [s for s in same_file if s in candidates]
     unwalked = candidates
-    walked, candidates, same_file = _walk_verdict(
+    walked, candidates, same_file, via_implementors = _walk_verdict(
         walk, call, caller, candidates, same_file, ctx
     )
     target = walked or _within_scope(
         scoped,
         _java_member_type(call, caller, ctx)
-        or _pick_candidate(
+        or _ladder_pick_kept(
             call,
-            candidates,
-            same_file,
-            file_imports,
-            caller,
-            index,
-            repo_stems,
-            raw_imports,
-            noise_guard=not _walk_skips_noise_guard(
-                walk, call, unwalked, candidates
+            _pick_candidate(
+                call,
+                candidates,
+                same_file,
+                file_imports,
+                caller,
+                index,
+                repo_stems,
+                raw_imports,
+                noise_guard=not _walk_skips_noise_guard(
+                    walk, call, unwalked, candidates
+                ),
             ),
+            candidates,
+            via_implementors,
+            ctx,
         ),
     )
     if target is _NOISE or (
@@ -3185,6 +3199,13 @@ def _resolve_call(
                 call, target, file_imports, repo_stems, stars
             )
             or _java_out_of_scope(call, caller, target, file_imports, ctx)
+            # A base-typed receiver can still dispatch to an implementor
+            # no other file can name.
+            or (
+                not via_implementors
+                and _cpp_source_local_elsewhere(call, target, ctx)
+            )
+            or _python_self_unrelated(call, target, caller, walk, ctx)
         )
     ):
         external.setdefault((caller_id, call.text), set()).add(call.line)
@@ -3203,6 +3224,235 @@ def _resolve_call(
         call, candidates, index, file_imports, repo_stems
     )
     _record_ambiguous(caller_id, call.name, disclosed, ambiguous)
+
+
+def _ladder_pick_kept(
+    call: RawCall,
+    target: "Symbol | _Noise | None",
+    candidates: list[Symbol],
+    via_implementors: bool,
+    ctx: "_WalkCtx",
+) -> "Symbol | _Noise | None":
+    """The ladder's ``target``, or ``None`` (the ambiguous row) when it
+    settled a tie on something that isn't evidence: the caller's own
+    file among implementors (``_implementor_tie_settled_by_file``), or
+    a nested type C++ lookup can't see (``_cpp_hidden_nested_pick``).
+    """
+    if _implementor_tie_settled_by_file(
+        call, target, via_implementors
+    ) or _cpp_hidden_nested_pick(call, target, candidates, ctx):
+        return None
+
+    return target
+
+
+def _implementor_tie_settled_by_file(
+    call: RawCall,
+    target: "Symbol | _Noise | None",
+    via_implementors: bool,
+) -> bool:
+    """Whether the ladder settled a tie among implementors on the one in
+    the caller's own file.
+
+    A base-typed receiver says the object is some implementor; the
+    caller's file defining one of them says nothing about which (a
+    dataset kernel's ``input->output_dtypes()`` is usually another
+    dataset's). A test file keeps the pick: a test builds its own fake
+    implementor and calls it through the base.
+    """
+    return (
+        via_implementors
+        and isinstance(target, Symbol)
+        and target.path == call.path
+        and not is_test_path(call.path)
+    )
+
+
+def _cpp_hidden_nested_pick(
+    call: RawCall,
+    target: "Symbol | _Noise | None",
+    candidates: list[Symbol],
+    ctx: "_WalkCtx",
+) -> bool:
+    """Whether a bare C/C++ call picked a nested type the caller's file
+    can't see (``_cpp_hidden_nested``) over a candidate it can.
+
+    ``Shard(..)`` in a kernel can't mean ``RecordYielder::Shard``, but
+    with that one out a lone rival would be picked on the name alone,
+    so the call stays ambiguous rather than gaining an edge. With no
+    visible rival the pick stands. Candidates are read only once the
+    pick itself is hidden, which few calls reach.
+    """
+    if (
+        call.receiver
+        or not isinstance(target, Symbol)
+        or _site_language(call.path) not in _CPP_FAMILY
+        or not _cpp_hidden_nested(target, call.path, ctx)
+    ):
+        return False
+
+    return any(not _cpp_hidden_nested(c, call.path, ctx) for c in candidates)
+
+
+def _cpp_hidden_nested(sym: Symbol, path: str, ctx: "_WalkCtx") -> bool:
+    """Whether ``sym`` is a C/C++ type nested in a class that lookup from
+    ``path`` can't see by bare name (``_cpp_nested_visible``), or such a
+    type's constructor (a method named for the type holding it)."""
+    if sym.kind in TYPE_KINDS:
+        return not _cpp_nested_visible(sym, path, ctx)
+    segs = [s for s in _PATH_SPLIT.split(sym.qualname) if s]
+    if sym.kind != "method" or len(segs) < 2 or segs[-2] != sym.name:
+        return False
+    holder = _cpp_enclosing_type(sym, ctx)
+
+    return holder is not None and not _cpp_nested_visible(holder, path, ctx)
+
+
+def _python_self_unrelated(
+    call: RawCall,
+    target: Symbol,
+    caller: Symbol | None,
+    walk: "WalkResult",
+    ctx: "_WalkCtx",
+) -> bool:
+    """Whether a Python ``self``/``cls`` call picked a method ``self``
+    can't be.
+
+    When the class walk gives up (a supertype clause up the chain is
+    unread, or ``self`` is a parameter outside any class), the ladder
+    still picks by name. In a class, ``self`` is that class or a
+    relative, so a method of a class no read heritage connects to it
+    is not the target. Outside a class (a decorator's wrapper, a
+    generated test function), only a class in the caller's own file
+    is close enough to trust.
+    """
+    if (
+        walk.kind == "typed"
+        or call.receiver not in _PY_SELF_RECEIVERS
+        or not call.path.endswith(_PY_EXTENSIONS)
+        or target.language != "python"
+    ):
+        return False
+    owner = _python_owner_class(target, ctx)
+    if owner is None:
+        return False
+    container = _walk_container(caller, ctx)
+    if container.kind != "typed":
+        return target.path != call.path
+
+    return not any(
+        _python_classes_related(c, owner, ctx) for c in container.layers[0]
+    )
+
+
+def _python_owner_class(member: Symbol, ctx: "_WalkCtx") -> Symbol | None:
+    """The class in ``member``'s file that holds it, if any."""
+    owner, _, _ = member.qualname.rpartition(".")
+    if not owner:
+        return None
+    name = owner.rsplit(".", 1)[-1]
+    for sym in ctx.by_name_path.get((name, member.path), ()):
+        if sym.kind in TYPE_KINDS and sym.qualname == owner:
+            return sym
+
+    return None
+
+
+def _python_classes_related(
+    cls: Symbol, other: Symbol, ctx: "_WalkCtx"
+) -> bool:
+    """Whether ``other`` is ``cls`` or a supertype or subtype of it the
+    map reads, within ``_WALK_SUPER_DEPTH + 2`` levels (memoized)."""
+    key = (cls.id, other.id)
+    hit = _PY_RELATED.get(key)
+    if hit is None:
+        hit = cls.id == other.id or any(
+            _walk_levels_reach(cls, other.id, step, ctx)
+            for step in (_walk_supertypes, _walk_direct_subtypes)
+        )
+        _PY_RELATED[key] = hit
+
+    return hit
+
+
+def _walk_levels_reach(
+    start: Symbol,
+    goal: str,
+    step: Callable[[Symbol, "_WalkCtx"], list[Symbol]],
+    ctx: "_WalkCtx",
+) -> bool:
+    """Whether ``step`` (up or down the heritage) reaches the type id
+    ``goal`` from ``start`` within ``_WALK_SUPER_DEPTH + 2`` levels."""
+    seen = {start.id}
+    level = [start]
+    for _ in range(_WALK_SUPER_DEPTH + 2):
+        level = [s for t in level for s in step(t, ctx) if s.id not in seen]
+        if not level:
+            return False
+        if any(s.id == goal for s in level):
+            return True
+        seen.update(s.id for s in level)
+
+    return False
+
+
+def _settled_by_scope(
+    call: RawCall,
+    caller_id: str,
+    by_name_path: dict[tuple[str, str], list[Symbol]],
+    index: dict[str, list[Symbol]],
+    edges: dict[tuple[str, str], set[int]],
+    ambiguous: dict[tuple[str, str], list[str]],
+) -> bool:
+    """Add the edge a bare JS/TS call's lexical scope names, if it
+    names one (``_js_lexical_target``). Returns whether it did."""
+    lexical = _js_lexical_target(call, by_name_path)
+    if lexical is None:
+        return False
+    _add_call_and_constructor(
+        caller_id, lexical, call, by_name_path, index, edges, ambiguous
+    )
+    return True
+
+
+def _js_lexical_target(
+    usage: RawCall | RawRef,
+    by_name_path: dict[tuple[str, str], list[Symbol]],
+) -> Symbol | None:
+    """The function a bare JS/TS name binds through its lexical scope.
+
+    Nested functions are flattened to file-level ids (``poll``,
+    ``poll#2``), so two sibling closures each declaring ``poll`` made
+    the call ambiguous, and a nested recursive ``walk`` fell through to
+    every other file's ``walk``. The innermost same-file function whose
+    declaring block (``Symbol.scope``) holds the usage's line is the
+    one the name means; with none, the file's single top-level function
+    of the name. ``None`` for anything else, which the ladder reads.
+    """
+    if (
+        usage.bound is not None
+        or not _written_bare(usage)
+        or _site_language(usage.path) not in _JS_FAMILY
+    ):
+        return None
+    same_file = by_name_path.get((usage.name, usage.path), ())
+    scoped = [
+        s
+        for s in same_file
+        if s.scope is not None and s.scope[0] <= usage.line <= s.scope[1]
+    ]
+    if scoped:
+        return min(scoped, key=lambda s: s.scope[1] - s.scope[0])
+    top = [
+        s
+        for s in same_file
+        if s.kind == "function"
+        and s.scope is None
+        and not s.in_literal
+        and "." not in s.qualname
+    ]
+
+    return top[0] if len(top) == 1 else None
 
 
 def _bare_js_call(call: RawCall) -> bool:
@@ -4063,22 +4313,44 @@ def _java_member_type(
         or not _java_names_simple_type(call)
     ):
         return None
+    found, _ = _java_scope_type(call.name, caller, ctx, stop_at_open=True)
+
+    return found
+
+
+def _java_scope_type(
+    name: str, caller: Symbol, ctx: "_WalkCtx", *, stop_at_open: bool
+) -> tuple[Symbol | None, bool]:
+    """The type a Java simple name means through ``caller``'s enclosing
+    classes, and whether the search stopped unsettled.
+
+    At each level, innermost out (``_java_scope_levels``): a member type
+    ``name`` the level declares; else one exactly one in-repo supertype
+    declares; else the level itself when it is called ``name``. Two or
+    more at a level stop the search, and so does a supertype outside
+    the repo when ``stop_at_open`` is set (it may declare a ``name``
+    dekko can't see).
+
+    Returns:
+        ``(type, False)`` when a level settles it, ``(None, True)`` when
+        the search stopped, ``(None, False)`` when no level names it.
+    """
     for level in _java_scope_levels(caller, ctx) or ():
-        own = _java_member_types(level, call.name, ctx)
+        own = _java_member_types(level, name, ctx)
         if len(own) == 1:
-            return own[0]
+            return own[0], False
         supers, is_open = _java_scope_supertypes(level, ctx)
         inherited = [
-            m for s in supers for m in _java_member_types(s, call.name, ctx)
+            m for s in supers for m in _java_member_types(s, name, ctx)
         ]
         if len(inherited) == 1:
-            return inherited[0]
-        if own or inherited or is_open:
-            return None
-        if level.name == call.name:
-            return level
+            return inherited[0], False
+        if own or inherited or (is_open and stop_at_open):
+            return None, True
+        if level.name == name:
+            return level, False
 
-    return None
+    return None, False
 
 
 def _java_names_simple_type(call: RawCall | RawRef) -> bool:
@@ -4483,6 +4755,7 @@ def _pick_candidate_retried(
             _rust_call_excludes(call, picked, index)
             or _python_call_excludes(call, picked, file_imports)
             or jvm_unreachable(call.path, picked)
+            or _ts_private_unreachable(call, picked)
             or _java_call_excludes(call, picked)
         ):
             return picked
@@ -4861,6 +5134,25 @@ def _python_call_excludes(
     return head not in file_imports or candidate.path == call.path
 
 
+def _ts_private_unreachable(call: _Referable, candidate: Symbol) -> bool:
+    """Whether a TS ``private`` method is out of a call's reach.
+
+    TypeScript rejects a call to a ``private`` member from outside its
+    class, yet the sole-candidate rung handed ``request.reject(..)`` on
+    an untyped local to the repo's one ``private reject``. Only a call
+    from another non-test file through a local receiver is cut: a test
+    reaches privates through ``as any``, and a callback bag's property
+    (``ctx.publish``) is often wired to the private method it calls.
+    """
+    return (
+        candidate.visibility == "private"
+        and candidate.language in ("typescript", "tsx")
+        and getattr(call, "bound", None) == "local"
+        and call.path != candidate.path
+        and not is_test_path(call.path)
+    )
+
+
 def jvm_unreachable(site_path: str, candidate: Symbol) -> bool:
     """Whether JVM access rules keep a site from naming ``candidate``.
 
@@ -4978,7 +5270,10 @@ def _java_overloads_by_count(
       still vetoes it, and the retry then finds nothing that fits);
     - none fits: no in-repo method of that name takes the count, so
       the call is external;
-    - two or more fit: ambiguous among them.
+    - two or more fit: a literal argument (or a name's declared type)
+      rules out the overloads it can't be passed to
+      (``_literal_viable``), so ``has(X.class)`` picks ``has(Class<?>)``
+      over ``has(String)``; ambiguous among those left.
 
     A receiver call by a JDK core-type method name
     (``_JAVA_STD_METHOD_NAMES``) is left as it was: a class owning
@@ -5012,6 +5307,7 @@ def _java_overloads_by_count(
     fits = [c for c in candidates if _arity_plausible(c, call, index)]
     if not fits:
         return _NOISE if repo_stems is not None else None
+    fits = _literal_viable(fits, getattr(call, "arg_kinds", None))
     if len(fits) > 1:
         return None
 
@@ -6182,6 +6478,9 @@ _RUST_STD_METHOD_NAMES = frozenset(
 # - ``saturating_add`` (settings_ui's ``NumberFieldType``, a trait the
 #   integer types implement): integer arithmetic; its one right call is
 #   in the same file.
+# - ``try_into`` (gpui's ``ElementId``, through ``impl
+#   TryInto<SharedString>``): std's ``TryInto`` on byte slices,
+#   integers, struct literals and generic ``C: TryInto<X>`` values.
 #
 # ``abs``, ``len_utf16``, ``signum`` and ``pow`` stay out: their lone
 # owners (gpui's ``Pixels``, ``ChunkSlice``) have real callers through
@@ -6189,7 +6488,7 @@ _RUST_STD_METHOD_NAMES = frozenset(
 _RUST_STD_ONLY_METHOD_NAMES = frozenset(
     {
         "get_mut", "contains_key", "to_path_buf", "len_utf8",
-        "random_range", "random_bool", "saturating_add",
+        "random_range", "random_bool", "saturating_add", "try_into",
     }
 )  # fmt: skip
 
@@ -6211,6 +6510,16 @@ _CPP_STD_METHOD_NAMES = frozenset(
         "has_value", "value_or", "ok", "status", "message", "code",
     }
 )  # fmt: skip
+
+# JS/TS iterator and string built-ins: ``keys``/``entries``/``values``
+# on every ``Map``, ``Set``, array and ``Object`` iterator, and
+# ``String.prototype.normalize``. An untyped receiver calling one of
+# these took the repo's one ``FileStateCache.keys`` or was ambiguous
+# among every repo ``normalize``. Gated to JS/TS paths, so Java's enum
+# ``values()`` and Python's ``dict.keys()`` are untouched.
+_JS_BUILTIN_METHOD_NAMES = frozenset(
+    {"keys", "entries", "values", "normalize"}
+)
 
 # AssertJ/JUnit/Hamcrest fluent-assertion chain terminals
 # (``assertThat(x).isTrue()``, ``assertThat(list).hasSize(3)``). Same
@@ -6388,9 +6697,10 @@ def is_guarded_method_name(name: str, path: str = "") -> bool:
     receiver call (``x.name(...)``, receiver not exactly ``self``/
     ``this``) in any language: built-in methods, chain-builder methods,
     Rust std methods, Java assertions and ``build``; plus, when
-    ``path`` is a C/C++ file, the C++ standard-library members, and
-    when it is a Rust file, the Rust std names that are everyday
-    method names elsewhere. Such a
+    ``path`` is a C/C++ file, the C++ standard-library members, when
+    it is a Rust file, the Rust std names that are everyday method
+    names elsewhere, and when it is a JS/TS file, the iterator and
+    string built-ins. Such a
     call goes external however many same-named repo symbols exist, so
     it never shows up as ambiguous either. ``unused``'s dispatch check
     reads this, the one copy of the lists, to see those calls as
@@ -6399,8 +6709,8 @@ def is_guarded_method_name(name: str, path: str = "") -> bool:
     Args:
         name: A call's bare method name.
         path: The call's (or the candidate symbol's) file; only a
-            C/C++ path adds the C++ list, and only a ``.rs`` path the
-            Rust-only list.
+            C/C++ path adds the C++ list, only a ``.rs`` path the
+            Rust-only list, and only a JS/TS path the JS/TS list.
 
     Returns:
         True when the noise guard sends a receiver call with this name
@@ -6414,6 +6724,10 @@ def is_guarded_method_name(name: str, path: str = "") -> bool:
         or name in _BUILDER_METHOD_NAMES
         or (name in _CPP_STD_METHOD_NAMES and path.endswith(_CPP_EXTENSIONS))
         or (name in _RUST_STD_ONLY_METHOD_NAMES and path.endswith(".rs"))
+        or (
+            name in _JS_BUILTIN_METHOD_NAMES
+            and path.endswith(_JS_TS_EXTENSIONS)
+        )
     )
 
 
@@ -6456,12 +6770,25 @@ def _is_noise_call(
     # `receiver` text is the raw expression before the final call, so
     # only an exact match is the single-token shape `_self_container`
     # itself checks.
-    if call.receiver in _SELF_RECEIVERS:
+    if _language_self_receiver(call):
         return False
     first = _PATH_SPLIT.split(call.receiver)[0]
     if first in _AMBIENT_GLOBAL_RECEIVERS:
         return True
     return is_guarded_method_name(call.name, call.path)
+
+
+def _language_self_receiver(call: _Referable) -> bool:
+    """Whether ``call``'s receiver is exactly a self name its language
+    has. In Rust ``this`` is an ordinary binding (a gpui closure
+    parameter, a ``match`` arm), and Python's are only ``self`` and
+    ``cls``, so neither gets ``this`` (nor Python ``Self``)."""
+    if call.receiver not in _SELF_RECEIVERS:
+        return False
+    if call.path.endswith(_PY_EXTENSIONS):
+        return call.receiver in _PY_SELF_RECEIVERS
+
+    return not (call.receiver == "this" and call.path.endswith(".rs"))
 
 
 def _shadowed_by_external_import(
@@ -6709,12 +7036,16 @@ class WalkResult:
         type_args: For ``foreign``, whether the type text carried type
             arguments (``std::vector<Foo>``), so a call on it can hand
             one of them back.
+        type_name: For ``typed``, whether the receiver is a type's name
+            (``Ids.of(..)``): static dispatch, so the type's own and
+            inherited members count, never its implementors'.
     """
 
     kind: str
     layers: tuple[tuple[Symbol, ...], ...] = ()
     open: bool = False
     type_args: bool = False
+    type_name: bool = False
 
 
 _WALK_UNKNOWN = WalkResult("unknown")
@@ -6777,6 +7108,10 @@ _WALK_MODULE_HEAD_LANGUAGES = frozenset(
 )
 # A C/C++ cast receiver, ``llvm::cast<T>()`` or ``static_cast<const
 # T*>()`` with its argument dropped: the value is a ``T``.
+_JAVA_NEW_RECEIVER = re.compile(
+    r"new\s+([A-Za-z_][\w.]*)\s*(?:<[^()]*>)?\s*\("
+)
+_PAREN_DEPTH = {"(": 1, ")": -1}
 _WALK_CPP_CAST = re.compile(
     r"(?:[A-Za-z_]\w*\s*::\s*)*(?:static_cast|dynamic_cast|"
     r"reinterpret_cast|const_cast|cast|dyn_cast|cast_or_null|"
@@ -6841,6 +7176,9 @@ _SCOPE_UNREAD: dict[str, bool] = {}
 # place, per layer's ids.
 _PY_MODULE_FILES: dict[str, str] = {}
 _PY_SUPERS_UNREAD: dict[tuple[str, ...], bool] = {}
+# Whether two Python classes are one, or one inherits from the other,
+# per (class id, other class id).
+_PY_RELATED: dict[tuple[str, str], bool] = {}
 
 
 def _reset_walk_memo() -> None:
@@ -6856,6 +7194,7 @@ def _reset_walk_memo() -> None:
         _SCOPE_UNREAD,
         _PY_MODULE_FILES,
         _PY_SUPERS_UNREAD,
+        _PY_RELATED,
     ):
         memo.clear()
     _RUST_REACH_MEMO.bind([])
@@ -6906,6 +7245,9 @@ def _call_walk(
     ``Health``'s same-named method. A C/C++ cast receiver
     (``llvm::cast<T>(v)``) is typed by its template argument.
 
+    A Java call on an inline construction (``new Runner().run()``) is
+    walked from the constructed type (``_java_constructed_type``).
+
     A foreign hop with more segments after it is ``unknown``: what it
     hands back may be in-repo. A C/C++ chain of calls on an outside type
     without type arguments stays foreign (``_foreign_holds_through``),
@@ -6924,10 +7266,9 @@ def _call_walk(
     spec = languages.spec_for_path(call.path)
     if spec is None or spec.field_query is None:
         return _WALK_UNKNOWN
-    if _site_language(call.path) in _CPP_FAMILY:
-        cast = _WALK_CPP_CAST.match((call.receiver or "").strip())
-        if cast is not None:
-            return _walk_type_text(cast.group(1), call.path, ctx)
+    written = _walk_written_receiver(call, ctx)
+    if written is not None:
+        return written
     segments = _walk_segments(call.receiver)
     if segments is None:
         return _walk_one_segment(call, caller, ctx)
@@ -6952,6 +7293,60 @@ def _call_walk(
     return result
 
 
+def _walk_written_receiver(call: RawCall, ctx: _WalkCtx) -> WalkResult | None:
+    """A receiver whose type is written in it: a C/C++ cast's template
+    argument, the type of a Java ``new X(..)``, or a Rust number
+    (``_walk_rust_number``). ``None`` when the receiver isn't one, or
+    (Java) its type can't be read."""
+    if _site_language(call.path) in _CPP_FAMILY:
+        cast = _WALK_CPP_CAST.match((call.receiver or "").strip())
+        if cast is not None:
+            return _walk_type_text(cast.group(1), call.path, ctx)
+    if call.receiver_type and call.path.endswith(".rs"):
+        return _walk_rust_number(call, ctx)
+    built = _java_constructed_type(call)
+    if built is None:
+        return None
+    result = _walk_type_text(built, call.path, ctx)
+
+    return None if result.kind == "unknown" else result
+
+
+def _walk_rust_number(call: RawCall, ctx: _WalkCtx) -> WalkResult | None:
+    """A Rust receiver the extractor saw is a primitive number
+    (``(x - 1.0).abs()``, ``4.try_into()``): the call is std's.
+
+    It abstains when a repo trait can bring the name to an outside type
+    (``impl Lerp for f32`` makes ``(x - 1.0).lerp(..)`` the repo's).
+    """
+    if ctx.index.get(_RUST_TRAIT_REACH_KEY + call.name):
+        return None
+
+    return _WALK_FOREIGN
+
+
+def _java_constructed_type(call: RawCall) -> str | None:
+    """The type ``X`` when a Java call's whole receiver is ``new X(..)``.
+
+    ``None`` for any other receiver, including a chain on the
+    construction (``new X().a().b()``) and an anonymous class body
+    (``new X() { .. }.m()``), whose type isn't ``X``'s.
+    """
+    if _site_language(call.path) != "java":
+        return None
+    text = (call.receiver or "").strip()
+    head = _JAVA_NEW_RECEIVER.match(text)
+    if head is None:
+        return None
+    depth = 0
+    for at in range(head.end() - 1, len(text)):
+        depth += _PAREN_DEPTH.get(text[at], 0)
+        if depth == 0:
+            return head.group(1) if at == len(text) - 1 else None
+
+    return None
+
+
 def _foreign_holds_through(
     result: WalkResult, rest: list[str], path: str
 ) -> bool:
@@ -6962,9 +7357,19 @@ def _foreign_holds_through(
     ``mlir::Value`` asks MLIR's ``getType()`` for another MLIR value; a
     ``std::vector<Foo>`` can hand back its ``Foo`` (``front()``), and a
     field of an outside value can be anything.
+
+    JS/TS: when no later segment is a call and the outside type had no
+    type arguments. ``c.signal.throwIfAborted()`` on an
+    ``AbortController`` reads a property the outside type declares,
+    so it stays outside; a call after the hop
+    (``this.tasks.get(id).abort()`` on a ``Map``) can hand back
+    anything.
     """
-    if _site_language(path) in _CPP_FAMILY:
+    language = _site_language(path)
+    if language in _CPP_FAMILY:
         return not result.type_args and all(s.endswith("()") for s in rest)
+    if language in _JS_FAMILY:
+        return not result.type_args and not any(s.endswith("()") for s in rest)
 
     return False
 
@@ -7066,6 +7471,16 @@ def _settled_before_lookup(
     return False
 
 
+def _walk_non_null_local(call: RawCall, ctx: _WalkCtx) -> WalkResult | None:
+    """A TS ``x!`` receiver read through ``x``'s declaration only
+    (``let c: AbortController | undefined`` then ``c!.abort()``)."""
+    receiver = call.receiver or ""
+    if not receiver.endswith("!") or not _WALK_PLAIN_NAME.match(receiver[:-1]):
+        return None
+
+    return _walk_local_type(call, ctx)
+
+
 def _walk_one_segment(
     call: RawCall, caller: Symbol | None, ctx: _WalkCtx
 ) -> WalkResult:
@@ -7076,13 +7491,13 @@ def _walk_one_segment(
     is read from the declaration (``_walk_declared_receiver``).
     ``repository.findAll()`` in Java, Kotlin or C++ is a call on the
     caller's field. ``builder.up()`` on a ``Health.Builder builder``
-    parameter is walked too (``_walk_nested_param``). Every other
-    one-segment receiver (self, a typed parameter, a type name) stays
-    with the structural rungs.
+    parameter is walked too (``_walk_nested_param``), and so is a Java
+    type name (``_walk_java_type_name``). Every other one-segment
+    receiver (self, a typed parameter) stays with the structural rungs.
     """
     receiver = call.receiver or ""
     if not _WALK_PLAIN_NAME.match(receiver):
-        return _WALK_UNKNOWN
+        return _walk_non_null_local(call, ctx) or _WALK_UNKNOWN
     declared = _walk_declared_receiver(receiver, call, caller, ctx)
     if declared is not None:
         return declared
@@ -7090,8 +7505,61 @@ def _walk_one_segment(
     if nested is not None:
         return nested
     result, _ = _walk_bare_field(receiver, None, call, caller, ctx)
+    if result.kind == "unknown":
+        named = _walk_java_type_name(receiver, call, caller, ctx)
+        if named is not None:
+            return named
 
     return result
+
+
+def _walk_java_type_name(
+    name: str, call: RawCall, caller: Symbol | None, ctx: _WalkCtx
+) -> WalkResult | None:
+    """A Java receiver ``X`` in ``X.m(..)`` that names an in-repo type,
+    walked as that type.
+
+    Java reads a name as a variable before a type, so a parameter or
+    local called ``X`` (``call.bound``) keeps it, and an ALL_CAPS name
+    is a constant. A type is looked up first in the caller's enclosing
+    classes and the member types their supertypes declare
+    (``_java_scope_type``, outside of an anonymous class body), then
+    through imports: it must be one the file declares, a single-type
+    import names, or the file's package holds. The nearest-by-path
+    guess would read ``System.getProperty(..)`` (``java.lang``, never
+    imported) as some nested ``System`` type.
+
+    Returns:
+        A ``typed`` result with ``type_name`` set, else ``None``.
+    """
+    if (
+        _site_language(call.path) != "java"
+        or call.bound is not None
+        or not _JVM_TYPE_SEGMENT.fullmatch(name)
+        or _JVM_CONSTANT_SEGMENT.fullmatch(name)
+    ):
+        return None
+    if caller is not None and not call.anonymous:
+        # A class extending a framework type still reads imports: its
+        # outside supertype rarely hides an imported in-repo type.
+        scoped, stopped = _java_scope_type(
+            name, caller, ctx, stop_at_open=False
+        )
+        if stopped:
+            return None
+        if scoped is not None:
+            return WalkResult("typed", ((scoped,),), type_name=True)
+    found = _walk_type_token(name, call.path, ctx)
+    if not found:
+        return None
+    imp = ctx.imports_by_file.get(call.path, {}).get(name)
+    if not (
+        all(s.path == call.path for s in found)
+        or _walk_jvm_named(list(found), imp, call.path)
+    ):
+        return None
+
+    return WalkResult("typed", (tuple(found),), type_name=True)
 
 
 def _walk_declared_receiver(
@@ -7169,7 +7637,11 @@ def _walk_rust_param(
     names the crate's ``filter`` module, whatever a parameter called
     ``filter`` holds.
     """
-    if not _rust_is_dot_call(call) or _walk_is_self(name, call.path):
+    if not _rust_is_dot_call(call):
+        return None
+    if name == "self":
+        return _walk_rust_outside_self(call, caller, ctx)
+    if _walk_is_self(name, call.path):
         return None
     param = _walk_param(caller, name)
     if param is None or not param.type:
@@ -7178,6 +7650,39 @@ def _walk_rust_param(
         return None
 
     return _walk_outside_param(name, caller, ctx)
+
+
+_RUST_PRELUDE_TYPES = frozenset({"Option", "Result", "Vec", "String", "Box"})
+
+
+def _walk_rust_outside_self(
+    call: RawCall, caller: Symbol, ctx: _WalkCtx
+) -> WalkResult | None:
+    """``self`` in an ``impl`` for a type visibly outside the repo,
+    walked: the call is external.
+
+    ``self.get_mut(key)`` in ``impl MergeFrom for collections::HashMap``
+    can only call the map's own method. Only an owner written as a path,
+    a prelude type or a primitive counts: a bare owner name may be a
+    repo type the walk can't see (windows-rs ``#[implement]`` types
+    deref to one). It abstains when a repo trait can bring the name to
+    an outside type, so ``self.merge_from(..)`` in ``impl MergeFrom for
+    Option<T>`` keeps its edge.
+    """
+    # The segment before the method: an impl inside ``mod debug`` is
+    # ``debug.Vec.method``.
+    parts = caller.qualname.split(".")
+    owner = parts[-2] if len(parts) > 1 else ""
+    written = "::" in owner or owner in _RUST_PRELUDE_TYPES
+    if not (written or owner in _RUST_PRIMITIVES):
+        return None
+    if ctx.index.get(_RUST_TRAIT_REACH_KEY + call.name):
+        return None
+    if _walk_container(caller, ctx).kind != "unknown":
+        return None
+    result = _walk_type_text(owner, caller.path, ctx)
+
+    return result if result.kind == "foreign" else None
 
 
 _JS_TYPE_HEAD = re.compile(r"(?<![\w$.])[A-Za-z_$][\w$]*")
@@ -7335,13 +7840,39 @@ def _walk_jvm_declared(
 def _walk_local_type(call: RawCall, ctx: _WalkCtx) -> WalkResult | None:
     """The walk from the declared type of a call's local receiver head.
 
-    ``None`` when the extractor recorded no type for it (only C++
-    records one: ``mlir::ShapedType t = ..``, ``auto t = cast<T>(..)``).
+    ``None`` when the extractor recorded no type for it (C++ records
+    one: ``mlir::ShapedType t = ..``, ``auto t = cast<T>(..)``; JS/TS
+    too, see ``_walk_js_local_type``).
     """
-    if not call.receiver_type or _site_language(call.path) not in _CPP_FAMILY:
+    if not call.receiver_type:
+        return None
+    language = _site_language(call.path)
+    if language in _JS_FAMILY:
+        return _walk_js_local_type(call, ctx)
+    if language not in _CPP_FAMILY:
         return None
 
     return _walk_type_text(call.receiver_type, call.path, ctx)
+
+
+def _walk_js_local_type(call: RawCall, ctx: _WalkCtx) -> WalkResult | None:
+    """The walk from a JS/TS local or module-level variable's declared
+    type (``const g = new Gate()``, ``let c: AbortController``).
+
+    ``None`` leaves the call to the rungs that ran before: when the
+    walk can't read the type, and when it reads as outside the repo
+    but may name a repo type the walk can't see (a script file's
+    unimported type, see ``_js_param_names_repo``).
+    """
+    result = _walk_type_text(call.receiver_type, call.path, ctx)
+    if result.kind == "unknown":
+        return None
+    if result.kind == "foreign" and _js_param_names_repo(
+        call.receiver_type, call.path, ctx
+    ):
+        return None
+
+    return result
 
 
 def _walk_python_self(
@@ -8113,6 +8644,15 @@ def _walk_type_text_uncached(
     return _walk_type_tokens(stripped, path, ctx)
 
 
+def _walk_type_parameter_at(token: str, path: str) -> bool:
+    """``_walk_is_type_parameter``, except that a JS/TS standard
+    global (``URL``) is a type in its own right, never a parameter."""
+    if token in _JS_GLOBAL_RECEIVERS and _site_language(path) in _JS_FAMILY:
+        return False
+
+    return _walk_is_type_parameter(token)
+
+
 def _walk_type_tokens(stripped: str, path: str, ctx: _WalkCtx) -> WalkResult:
     """The layers the tokens of an unwrapped type text name.
 
@@ -8141,7 +8681,7 @@ def _walk_type_tokens(stripped: str, path: str, ctx: _WalkCtx) -> WalkResult:
             continue
         if found:
             layers.append(found)
-        elif found is not None or _walk_is_type_parameter(token):
+        elif found is not None or _walk_type_parameter_at(token, path):
             is_open = True
     if layers:
         return WalkResult("typed", tuple(layers), is_open)
@@ -8866,10 +9406,8 @@ def _cpp_nested_visible(sym: Symbol, path: str, ctx: _WalkCtx) -> bool:
     name.
 
     A type nested in a class is visible that way only inside the class
-    (a file defining it or its members), in a class derived from it,
-    or in a file holding a class defined out of line
-    (``class Op::Dataset : public Base``), whose bases the map can't
-    read. Any other type is always visible.
+    (a file defining it or its members) or in a class derived from it.
+    Any other type is always visible.
     """
     if sym.language not in _CPP_FAMILY:
         return True
@@ -8878,8 +9416,6 @@ def _cpp_nested_visible(sym: Symbol, path: str, ctx: _WalkCtx) -> bool:
         return True
     scopes = {s.name for s in ctx.index.get(_CPP_FILE_SCOPES_KEY + path, ())}
     if outer.path == path or outer.qualname in scopes:
-        return True
-    if _CPP_OOL_KEY + path in ctx.index:
         return True
 
     return any(_cpp_scope_derives(scope, outer, ctx) for scope in scopes)
@@ -8992,20 +9528,33 @@ def _walk_find_members(
     may still reach a member the walk can't see
     (``_walk_may_reach_more``), else ``[]``.
     """
+    return _walk_reached_members(result, name, ctx, implementors)[0]
+
+
+def _walk_reached_members(
+    result: WalkResult,
+    name: str,
+    ctx: _WalkCtx,
+    implementors: bool,
+) -> tuple[list[Symbol] | None, bool]:
+    """``_walk_find_members``, and whether the members came only from
+    the walked types' implementors (none of their own or inherited)."""
     found = _walk_members(result, name, ctx)
     if found:
-        return found
+        return found, False
     if _walk_derefs(result, ctx):
-        return None
+        return None, False
     found = _walk_members(result, name, ctx, loose=True)
     if not found:
         found = _walk_climbed_members(result, name, ctx)
+    via_implementors = False
     if not found and implementors:
         found = _walk_implementor_members(result, name, ctx)
+        via_implementors = bool(found)
     if not found and _walk_may_reach_more(result, name, ctx):
-        return None
+        return None, False
 
-    return found
+    return found, via_implementors
 
 
 def _walk_members(
@@ -9184,7 +9733,7 @@ def _walk_verdict(
     candidates: list[Symbol],
     same_file: list[Symbol],
     ctx: _WalkCtx,
-) -> tuple[Symbol | _Noise | None, list[Symbol], list[Symbol]]:
+) -> tuple[Symbol | _Noise | None, list[Symbol], list[Symbol], bool]:
     """Apply a walk to the ladder's inputs.
 
     ``typed``: see ``_walk_typed_verdict``. ``unknown`` on a
@@ -9195,21 +9744,27 @@ def _walk_verdict(
     (``_java_scope_verdict``).
 
     Returns:
-        ``(target, candidates, same_file)``: the target is a symbol, the
-        ``_NOISE`` sentinel for "external", or ``None`` for the ladder
-        to decide among the (possibly narrowed) candidates.
+        ``(target, candidates, same_file, via_implementors)``: the target
+        is a symbol, the ``_NOISE`` sentinel for "external", or ``None``
+        for the ladder to decide among the (possibly narrowed)
+        candidates. ``via_implementors`` says a typed walk reached the
+        members only through the walked types' implementors.
     """
     if walk.kind == "typed":
         return _walk_typed_verdict(walk, call, candidates, same_file, ctx)
     own = _walk_self_field_members(call, caller, ctx)
     if not own:
-        return _java_scope_verdict(call, caller, candidates, same_file, ctx)
+        return (
+            *_java_scope_verdict(call, caller, candidates, same_file, ctx),
+            False,
+        )
     ids = {m.id for m in own}
 
     return (
         None,
         [c for c in candidates if c.id not in ids],
         [s for s in same_file if s.id not in ids],
+        False,
     )
 
 
@@ -9219,26 +9774,38 @@ def _walk_typed_verdict(
     candidates: list[Symbol],
     same_file: list[Symbol],
     ctx: _WalkCtx,
-) -> tuple[Symbol | _Noise | None, list[Symbol], list[Symbol]]:
+) -> tuple[Symbol | _Noise | None, list[Symbol], list[Symbol], bool]:
     """A typed receiver's members decide the call.
 
     The members ``_walk_find_members`` reaches (an interface-typed
-    field dispatches to its implementors). One member is the target;
-    several go to the ladder as the only candidates, so its tiebreaks
-    pick among them and an ambiguous row names only them. None anywhere
+    field dispatches to its implementors; a type's name doesn't). One
+    member is the target; several go to the ladder as the only
+    candidates, so its tiebreaks pick among them and an ambiguous row
+    names only them. None anywhere
     means the method isn't in the repo: external, unless the type could
     still reach one the walk can't see (the ladder decides then).
+    In Rust, a member in a crate the caller's crate can't reach is
+    dropped first (``_rust_crate_unreachable``), as for a ladder pick.
     """
-    members = _walk_find_members(walk, call.name, ctx, implementors=True)
+    members, via = _walk_reached_members(
+        walk, call.name, ctx, implementors=not walk.type_name
+    )
     if members is None:
-        return None, candidates, same_file
+        return None, candidates, same_file, False
+    if call.path.endswith(".rs"):
+        # A value can only exist in a crate that reaches its type's.
+        members = [
+            m
+            for m in members
+            if not _rust_crate_unreachable(call, m, ctx.index)
+        ]
     if len(members) == 1:
-        return members[0], candidates, same_file
+        return members[0], candidates, same_file, via
     if members:
         ids = {m.id for m in members}
-        return None, members, [s for s in same_file if s.id in ids]
+        return None, members, [s for s in same_file if s.id in ids], via
 
-    return _NOISE, candidates, same_file
+    return _NOISE, candidates, same_file, False
 
 
 def _walk_implementor_members(
@@ -10705,8 +11272,8 @@ def _literal_viable(
     is not trusted over it.
 
     Args:
-        fitting: The constructors the written count fits.
-        arg_kinds: The construction's ``RawCall.arg_kinds``.
+        fitting: The constructors or methods the written count fits.
+        arg_kinds: The call's ``RawCall.arg_kinds``.
 
     Returns:
         The overloads no argument rules out, or ``fitting`` unchanged.
@@ -10732,7 +11299,8 @@ def _java_arg_slots(
     """What each written argument binds to in ``ctor``.
 
     Args:
-        ctor: A Java constructor.
+        ctor: A Java constructor or method (``_constructor_params``
+            reads either's plain parameter list).
         arg_kinds: One kind per written argument.
 
     Returns:
@@ -10789,6 +11357,9 @@ def _java_literal_rules_out(
     if kind == "null":
         return base in _JAVA_PRIMITIVES and not array and not whole_array
     if array:
+        return True
+    if kind == "lambda" and base == "Object":
+        # A lambda needs a functional interface as its target type.
         return True
     if kind.startswith("new:"):
         return base in _JAVA_NOT_OBJECTS and base != kind[4:]
@@ -12043,11 +12614,6 @@ _CPP_FILE_SCOPES_KEY = "::cpp-file-scopes::"
 # file (``name`` the declared name, ``qualname`` the written path), for
 # ``_walk_cpp_bare_token``.
 _CPP_FILE_USING_KEY = "::cpp-file-using::"
-# Reserved ``index`` namespace: ``_CPP_OOL_KEY + path`` is present when
-# that C/C++ file defines a class out of line (``class Op::Dataset :
-# public Base {..}``), whose bases the map can't read, so every nested
-# type stays visible there (``_cpp_nested_visible``).
-_CPP_OOL_KEY = "::cpp-out-of-line::"
 # Reserved ``index`` namespace: ``_CPP_PHANTOM_KEY + name`` is present
 # when the repo has members of a C/C++ member class called ``name`` that
 # the map has no symbol for (``ClientSession::Impl`` defined out of
@@ -12060,6 +12626,11 @@ _CPP_PHANTOM_KEY = "::cpp-phantom::"
 # presence means the definition's arity is known, not just guessed
 # from a ``.cc`` definition that can't repeat its header's defaults.
 _CPP_DECLARED_KEY = "::cpp-declared::"
+# Reserved ``index`` namespace: ``_CPP_SOURCE_LOCAL_KEY + sym.id`` is
+# present when ``sym`` is a C/C++ class defined only in source files,
+# or a member of one defined in the member's own file
+# (``_index_cpp_source_locals``). Only that file can name it.
+_CPP_SOURCE_LOCAL_KEY = "::cpp-source-local::"
 
 # Reserved ``index`` namespaces for a JS/TS or Python construction
 # (``_constructed_by_count``). ``_OWN_CTOR_KEY + "path::Qualname"``
@@ -12141,6 +12712,7 @@ def _build_index(files: list[FileMap]) -> dict[str, list[Symbol]]:
         _index_cpp_file_using(fm, index)
         _index_cpp_file_scopes(fm, index)
     _index_cpp_declared(files, index)
+    _index_cpp_source_locals(files, index)
     _index_cpp_phantoms(files, index)
     _index_constructions(files, index)
     _index_supertypes(files, index)
@@ -12231,13 +12803,7 @@ def _index_cpp_file_scopes(
     fm: FileMap, index: dict[str, list[Symbol]]
 ) -> None:
     """File the scopes ``fm``'s C/C++ definitions sit in, under
-    ``_CPP_FILE_SCOPES_KEY``, and mark a file defining a class out of
-    line under ``_CPP_OOL_KEY``."""
-    if any(
-        sym.language in _CPP_FAMILY and "::" in sym.qualname
-        for sym in fm.symbols
-    ):
-        index[_CPP_OOL_KEY + fm.path] = [_stand_in(fm.path)]
+    ``_CPP_FILE_SCOPES_KEY``."""
     scopes: set[str] = set()
     for sym in fm.symbols:
         if sym.language not in _CPP_FAMILY:
@@ -12249,6 +12815,64 @@ def _index_cpp_file_scopes(
         index[_CPP_FILE_SCOPES_KEY + fm.path] = [
             _stand_in(scope) for scope in sorted(scopes)
         ]
+
+
+def _index_cpp_source_locals(
+    files: list[FileMap], index: dict[str, list[Symbol]]
+) -> None:
+    """File the C/C++ classes no header defines, and their members,
+    under ``_CPP_SOURCE_LOCAL_KEY``.
+
+    C++ names a class only in a translation unit that sees its
+    definition, and a class defined in a ``.cc`` file is seen by that
+    file alone (an unnamed namespace says so outright). A class with a
+    definition in any header is left out, so an out-of-line ``T::f`` in
+    ``t.cc`` for a ``T`` in ``t.h`` is not local. Two source files may
+    each hold a same-named class, so a member counts only when its own
+    file defines the class.
+    """
+    homes: dict[str, set[str]] = {}
+    for fm in files:
+        for sym in fm.symbols:
+            if _is_cpp_type(sym) and not _is_cpp_alias(sym):
+                homes.setdefault(sym.qualname, set()).add(sym.path)
+    for fm in files:
+        if fm.path.endswith(_CPP_HEADER_SUFFIXES):
+            continue
+        for sym in fm.symbols:
+            if sym.language in _CPP_FAMILY and _cpp_source_local(sym, homes):
+                index[_CPP_SOURCE_LOCAL_KEY + sym.id] = [sym]
+
+
+def _cpp_source_local(sym: Symbol, homes: dict[str, set[str]]) -> bool:
+    """Whether ``sym``, in a source file, is a class only source files
+    define, or a member of one its own file defines. ``homes`` maps each
+    C/C++ class qualname to the files defining it."""
+    if sym.kind in TYPE_KINDS:
+        owner = sym.qualname
+        if _is_cpp_alias(sym):
+            return False
+    elif "." in sym.qualname:
+        owner = sym.qualname.rsplit(".", 1)[0]
+    else:
+        return False
+    paths = homes.get(owner, ())
+
+    return sym.path in paths and not any(
+        p.endswith(_CPP_HEADER_SUFFIXES) for p in paths
+    )
+
+
+def _cpp_source_local_elsewhere(
+    call: RawCall, target: Symbol, ctx: _WalkCtx
+) -> bool:
+    """Whether a C/C++ ``call`` picked a class, or a member of one, that
+    only another source file can name (``_CPP_SOURCE_LOCAL_KEY``)."""
+    return (
+        target.path != call.path
+        and _site_language(call.path) in _CPP_FAMILY
+        and _CPP_SOURCE_LOCAL_KEY + target.id in ctx.index
+    )
 
 
 def _stand_in(name: str, path: str = "", qualname: str = "") -> Symbol:
@@ -13047,6 +13671,13 @@ class _RustOriginImport(Import):
     """
 
     origins: tuple[Symbol, ...] = ()
+
+
+@dataclass
+class _JsOutsideImport(Import):
+    """A JS/TS import whose specifier reaches no repo file and that no
+    tsconfig/jsconfig ``paths`` key could name (see
+    ``_js_outside_import``): external, whatever its segments match."""
 
 
 @dataclass
@@ -14200,7 +14831,9 @@ def _import_is_in_repo(imp: Import, repo_stems: set[str]) -> bool:
     """
     if isinstance(imp, _WorkspaceImport):
         return True
-    if isinstance(imp, (_RustOutsideImport, _DanglingImport)):
+    if isinstance(
+        imp, (_RustOutsideImport, _DanglingImport, _JsOutsideImport)
+    ):
         # ``use windows::core::HSTRING;`` passed the stem test because
         # zed has a ``windows.rs``, and ``HSTRING::new(..)`` ran the
         # ladder over every ``new`` in the repo. A Python import of a
@@ -14433,13 +15066,60 @@ def _imports_by_file(
                     path=imp.path, name=imp.name, source=imp.source
                 )
                 continue
-            table[imp.name] = _workspace_tagged(
-                imp, workspace_pkgs, origins, members
+            table[imp.name] = _js_outside_tagged(
+                _workspace_tagged(imp, workspace_pkgs, origins, members),
+                lookup,
             )
     if rust_paths is not None:
         _add_rust_path_entries(files, out, rust_paths, rust_crates)
 
     return out
+
+
+def _js_outside_tagged(imp: Import, lookup: _OriginLookup | None) -> Import:
+    """``imp``, as a ``_JsOutsideImport`` when ``_js_outside_import``
+    holds for it."""
+    if lookup is None or not _js_outside_import(imp, lookup):
+        return imp
+
+    return _JsOutsideImport(path=imp.path, name=imp.name, source=imp.source)
+
+
+def _js_outside_import(imp: Import, lookup: _OriginLookup) -> bool:
+    """Whether a JS/TS binding's specifier is surely outside the repo.
+
+    The stem test reads ``import { context } from "@opentelemetry/api"``
+    as in-repo whenever some repo file is named ``api``, and the
+    sole-candidate rung then binds ``context.active()`` to the repo's
+    one ``active``. A non-relative specifier the module graph can't
+    reach is an npm package, unless a tsconfig/jsconfig ``paths`` key
+    (from any config, including ones dekko doesn't resolve aliases
+    from) could name it, or it is shaped like an alias declared
+    outside tsconfig (``~``, ``#``, ``@/``): those keep the stem test.
+
+    Args:
+        imp: The binding, already tagged by ``_workspace_tagged``.
+        lookup: The repo's origin lookup.
+
+    Returns:
+        True when ``imp`` names nothing the repo could hold.
+    """
+    prefixes = lookup.ctx.ts_alias_prefixes
+    if (
+        prefixes is None
+        or not imp.name
+        or not imp.path.endswith(_JS_TS_EXTENSIONS)
+        or isinstance(imp, _OriginImport)
+    ):
+        return False
+    # A binding's source carries its imported name as a last segment.
+    module = imp.source.rsplit("/", 1)[0]
+    if not module or module.startswith((".", "~", "#", "@/")):
+        return False
+    if any(module == a or module.startswith(a + "/") for a in prefixes):
+        return False
+
+    return lookup.file_of(imp.path, module) is None
 
 
 def _add_rust_path_entries(
@@ -14571,6 +15251,10 @@ class _ImportResolveContext:
             keeps today's "bare specifier is always external" behavior
             for ``_resolve_import_js`` exactly, since this dict never
             gets populated without a real filesystem root to search.
+        ts_alias_prefixes: Every ``compilerOptions.paths`` key, ``*``
+            and trailing ``/`` stripped, from any ``tsconfig*.json`` or
+            ``jsconfig*.json`` in the repo (see ``_ts_alias_prefixes``).
+            ``None`` without a root.
         workspace_manifests: JS/TS workspace package name → its
             directory and parsed ``package.json`` (see
             ``_load_workspace_manifests``), so a bare ``@scope/pkg``
@@ -14593,6 +15277,7 @@ class _ImportResolveContext:
     ts_path_aliases: dict[str, "_TsConfigAliasTable"] = field(
         default_factory=dict
     )
+    ts_alias_prefixes: frozenset[str] | None = None
 
 
 def _dirname(path: str) -> str:
@@ -15160,6 +15845,37 @@ def _load_tsconfig_alias_tables(root: Path) -> dict[str, _TsConfigAliasTable]:
             base_dir=base_dir, paths=paths
         )
     return tables
+
+
+_TS_CONFIG_PATTERNS = ("tsconfig*.json", "jsconfig*.json")
+
+
+def _ts_alias_prefixes(root: Path) -> frozenset[str]:
+    """Every ``paths`` key any tsconfig/jsconfig in the repo declares.
+
+    Read from every config file, not only the canonical basenames
+    ``_load_tsconfig_alias_tables`` resolves aliases from: a solution
+    ``tsconfig.json`` can leave its ``paths`` to a referenced
+    ``tsconfig.app.json``, and an import through such an alias must
+    not be read as an npm package.
+
+    Args:
+        root: Repository root.
+
+    Returns:
+        Each key with its ``*`` wildcard and trailing ``/`` removed.
+    """
+    out: set[str] = set()
+    for rel in walker.find_config_files(
+        root, frozenset(), _TS_CONFIG_PATTERNS
+    ):
+        raw = _read_jsonc_config(root, rel)
+        options = raw.get("compilerOptions") if raw else None
+        paths = options.get("paths") if isinstance(options, dict) else None
+        if isinstance(paths, dict):
+            out.update(str(key).rstrip("*").rstrip("/") for key in paths)
+    out.discard("")
+    return frozenset(out)
 
 
 def _nearest_ts_config_scope(
@@ -16419,6 +17135,9 @@ def _import_resolve_context(
         crate_roots=_rust_crate_roots_index_all(paths),
         ts_path_aliases=(
             _load_tsconfig_alias_tables(root) if root is not None else {}
+        ),
+        ts_alias_prefixes=(
+            _ts_alias_prefixes(root) if root is not None else None
         ),
         workspace_manifests=workspace_manifests,
     )

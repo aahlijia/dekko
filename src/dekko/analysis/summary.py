@@ -190,8 +190,10 @@ def _docs(index: MapIndex, asked: bool) -> dict:
     """The docs section, when docs outnumber code files or it is asked."""
     graph = DocGraph.from_index(index)
     code = sum(1 for p in index.languages_by_path if not is_test_path(p))
-    if not graph.docs or not (asked or len(graph.docs) > code):
+    if not graph.docs:
         return {}
+    if not (asked or len(graph.docs) > code):
+        return {"docs_not_shown": len(graph.docs)}
     by_dir = Counter(Path(p).parent.as_posix() for p in graph.docs)
     dirs = sorted(by_dir.items(), key=lambda kv: (-kv[1], kv[0]))
     return {
@@ -205,6 +207,7 @@ def _docs(index: MapIndex, asked: bool) -> dict:
                 {"path": p, "linked_from": n}
                 for p, n in graph.most_linked(_MAX_DOC_ROWS)
             ],
+            "entries_total": len(graph.entries),
             "entries": graph.entries[:_MAX_DOC_ROWS],
             "orphans_total": len(graph.orphans),
             "orphans": graph.orphans[:_MAX_DOC_ROWS],
@@ -228,13 +231,18 @@ def _doc_lines(section: dict | None) -> list[str]:
         )
         lines.append(f"most linked docs: {ranked}")
     if section["entries"]:
-        lines.append(f"entry docs: {', '.join(section['entries'])}")
+        shown = _with_more(section["entries"], section["entries_total"])
+        lines.append(f"entry docs: {shown}")
     if section["orphans"]:
-        lines.append(
-            f"orphan docs ({section['orphans_total']}): "
-            f"{', '.join(section['orphans'])}"
-        )
+        shown = _with_more(section["orphans"], section["orphans_total"])
+        lines.append(f"orphan docs ({section['orphans_total']}): {shown}")
     return lines
+
+
+def _with_more(names: list[str], total: int) -> str:
+    """``names`` joined, then ``+N more`` for the ones the cap left out."""
+    more = f", +{total - len(names)} more" if total > len(names) else ""
+    return ", ".join(names) + more
 
 
 def _plural(n: int, noun: str) -> str:
@@ -413,6 +421,11 @@ def render_text(index: MapIndex, docs: bool = False) -> str:
         lines.append(ambiguous_note)
     lines += _directory_lines(doc)
     lines += _doc_lines(doc.get("docs"))
+    if doc.get("docs_not_shown"):
+        lines.append(
+            f"docs: {_plural(doc['docs_not_shown'], 'file')} indexed "
+            "(summary --docs for the doc section)"
+        )
     if doc.get("communities"):
         lines.append("communities (largest first):")
         lines += [

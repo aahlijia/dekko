@@ -56,12 +56,13 @@ def test_cache_created_and_ignored(make_mapped_repo: RepoFactory) -> None:
     assert cache_file.is_file()
     inner = (root / cache_mod.CACHE_DIR / ".gitignore").read_text()
     # Generated files ignored; the ignore file, notes, and the
-    # persistent .dekkoignore are tracked.
+    # hand-kept .dekkoignore and .staleignore are tracked.
     assert inner.splitlines() == [
         "*",
         "!.gitignore",
         "!notes.json",
         "!.dekkoignore",
+        "!.staleignore",
     ]
     # The repo .gitignore is intentionally not touched (a blanket
     # .dekko/ there would make notes.json impossible to track).
@@ -341,7 +342,20 @@ def test_ensure_notes_tracked_migrates_legacy_ignore(
         "!.gitignore",
         "!notes.json",
         "!.dekkoignore",
+        "!.staleignore",
     ]
+
+
+def test_ensure_notes_tracked_migrates_pre_staleignore_ignore(
+    make_mapped_repo: RepoFactory,
+) -> None:
+    root = make_mapped_repo(SRC)
+    inner = root / cache_mod.CACHE_DIR / ".gitignore"
+    inner.write_text("*\n!.gitignore\n!notes.json\n!.dekkoignore\n")
+
+    cache_mod.ensure_notes_tracked(root)
+
+    assert inner.read_text().splitlines()[-1] == "!.staleignore"
 
 
 def test_ensure_notes_tracked_migrates_pre_dekkoignore_ignore(
@@ -358,6 +372,7 @@ def test_ensure_notes_tracked_migrates_pre_dekkoignore_ignore(
         "!.gitignore",
         "!notes.json",
         "!.dekkoignore",
+        "!.staleignore",
     ]
 
 

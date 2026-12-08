@@ -240,12 +240,12 @@ place of the slash commands (see
 | Tool | Backs |
 | --- | --- |
 | `search_code` | free-text relevance search over every symbol (BM25 by default; `scorer: "embedding"` opt-in with `dekko[search]`) |
-| `query_symbol` | signature, doc, fan-in/out, notes, and the doc sections that name it |
+| `query_symbol` | signature, doc, fan-in/out, notes, and the doc sections that name it. Given a doc path (`README.md`, `docs/setup.md#install`), the code that doc or section names, as `dekko query refs` |
 | `get_callers` / `get_callees` | callers/callees, with call sites. `get_callers` leaves out test-file callers unless you pass `include_tests: true` (the CLI's `query callers` includes them), and says how many it left out |
-| `find_usages` | calls into an external name: by function (`run`), import binding (`chalk`, `np`), or module (`numpy`, `node:path`), with a members histogram |
+| `find_usages` | calls into an external name: by function (`run`), import binding (`chalk`, `np`), or module (`numpy`, `node:path`), with a members histogram. Given a doc path (or `doc#heading`), the sections of other docs that link to it, as `dekko query docs` |
 | `find_type_usages` | functions/methods taking or returning a type |
 | `get_supertypes` / `get_subtypes` | a type's extends/implements heritage, one hop or transitive. `get_subtypes` leaves out test-file subtypes the same way `get_callers` does |
-| `get_context_pack` | a symbol's neighborhood, budget-capped |
+| `get_context_pack` | a symbol's neighborhood, budget-capped. Given a doc path, the code it names, the docs that link to it and the docs it links to |
 | `outline` | a file's structure without bodies, or a doc's heading tree with the code and doc links in each section |
 | `workset` | one bundle for a change (`rev` or `symbol`; `type_impact` for a type's full blast radius) |
 | `summary` | repo digest, including the largest module communities. `docs: true` adds doc counts, the most-linked docs, entry docs and orphans; that section is there on its own when docs outnumber code files |
@@ -259,6 +259,13 @@ Tools that take a target accept it under any of `symbol`, `name`,
 tool uses. Two of those names with different values is an error,
 whichever one the tool's own is. Every `budget` argument takes `0` for
 no cap.
+
+A target counts as a doc when the part before any `#heading` names an
+indexed doc by path or file name and the whole target names no symbol,
+so a symbol always keeps its meaning. A bare stem (`README`) or a
+folder (`docs`) is read as a symbol, as before. A target written as a
+doc path (`.md`, `.mdx`, `.rst`) that names no doc and no symbol says
+`is not an indexed doc` with the closest doc names.
 
 `dekko install claude` registers this automatically for Claude Code.
 For a standalone registration: `dekko install claude --mcp-only` (runs
@@ -276,6 +283,12 @@ error replies too, not just successful ones — the likeliest outcome of
 asking one repo's question against another repo's map is a not-found
 error with plausible closest-matches pulled from the wrong repo, which
 is exactly the reply shape that used to carry no root line at all.
+
+A `root` that points into a subdirectory of a mapped repo reads the
+repo's map, the same as the CLI's `--root`, so a tool call never
+builds a second, partial map inside that subdirectory. Paths in tool
+arguments may be absolute (as Read and Grep print them) as long as
+they sit inside the repo; a path outside it is never looked up.
 
 **Note:** a running `dekko serve --mcp` process holds its code in memory
 for its whole lifetime, so restart it after a dekko upgrade. Since

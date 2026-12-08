@@ -16,7 +16,8 @@ from dekko.analysis import docs as docs_mod
 from dekko.classify import is_test_path
 from dekko.core.model import Symbol
 from dekko.render.mapfile import MapIndex, path_of, prod_id
-from dekko.textutil import fit_to_budget, strip_dot_slash
+from dekko.source import repo_path
+from dekko.textutil import fit_to_budget
 
 Edges = dict[tuple[str, str], int]
 _Weights = dict[str, dict[str, int]]
@@ -246,6 +247,7 @@ _KEYS_PER_FILE = 2
 _MAX_BRIDGES = 5
 _MAX_SPLITS = 5
 _MAX_SPANS = 5
+_WHOLE_DEPTH = 5
 
 
 @dataclass
@@ -260,7 +262,12 @@ class Community:
         top_files: The files with the most weight inside the community.
         key_symbols: The most-called symbols defined in it (fan-in).
         cohesion: Share of its edge weight that stays inside it.
-        spans: Top-level directories (up to 5), when it spans 3 or more.
+        spans: The folders its files sit in (up to 5, most files first),
+            when 3 or more hold two files or more; ``.`` stands for files
+            directly in ``spans_in``.
+        spans_in: The folder ``spans`` sit below, shortened; ``""`` at
+            the top of the view.
+        span_files: Files in each folder of ``spans``.
     """
 
     id: int
@@ -271,6 +278,8 @@ class Community:
     key_symbols: list[str]
     cohesion: float
     spans: list[str]
+    spans_in: str = ""
+    span_files: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -334,7 +343,7 @@ def _listed(index: MapIndex, tests: bool) -> _Listed:
     groups = [g for g in stored if len(g) >= _MIN_FILES]
     inside = [_inside_weight(g, edges) for g in groups]
     ranked = [_ranked(w) or g for g, w in zip(groups, inside)]
-    labels = label_groups(groups, ranked, nodes)
+    labels = label_groups(groups, ranked, nodes, inside)
     return _Listed(nodes, edges, stored, groups, inside, labels)
 
 
@@ -379,21 +388,27 @@ def describe(index: MapIndex, *, tests: bool) -> Report:
     linked = {node for pair in base.edges for node in pair}
     small = [g for g in base.stored if len(g) < _MIN_FILES and linked & set(g)]
     skip = _shared_depth(base.nodes)
-    communities = [
-        Community(
-            id=i,
-            label=label,
-            files=group,
-            symbols=sum(len(view.symbols_by_path.get(p, [])) for p in group),
-            top_files=_ranked(weights)[:_TOP_FILES],
-            key_symbols=_key_symbols(view, group),
-            cohesion=cohesion(group, base.edges),
-            spans=spans(group, skip),
+    communities = []
+    for i, (group, label, weights) in enumerate(
+        zip(base.groups, base.labels, base.inside), start=1
+    ):
+        where, counts = spans(group, skip)
+        communities.append(
+            Community(
+                id=i,
+                label=label,
+                files=group,
+                symbols=sum(
+                    len(view.symbols_by_path.get(p, [])) for p in group
+                ),
+                top_files=_ranked(weights)[:_TOP_FILES],
+                key_symbols=_key_symbols(view, group),
+                cohesion=cohesion(group, base.edges),
+                spans=list(counts),
+                spans_in=_short(where) if where else "",
+                span_files=counts,
+            )
         )
-        for i, (group, label, weights) in enumerate(
-            zip(base.groups, base.labels, base.inside), start=1
-        )
-    ]
     return Report(
         communities=communities,
         small_groups=len(small),
@@ -410,7 +425,10 @@ def describe(index: MapIndex, *, tests: bool) -> Report:
 
 
 def label_groups(
-    groups: list[list[str]], ranked: list[list[str]], paths: list[str]
+    groups: list[list[str]],
+    ranked: list[list[str]],
+    paths: list[str],
+    inside: list[Counter[str]] | None = None,
 ) -> list[str]:
     """A directory-based name for each group.
 
@@ -418,6 +436,8 @@ def label_groups(
         groups: The groups to name.
         ranked: Each group's files, most weight inside it first.
         paths: Every file in the view, to find the prefix they share.
+        inside: Each member's weight inside its group (see
+            ``_inside_weight``); ``None`` treats no group as hub-led.
 
     The directory prefix every path shares is dropped. From the top,
     a directory holding at least half the group's files is taken and
@@ -426,11 +446,17 @@ def label_groups(
     that hold half together name the group ``a + b``, if the second
     is at least half the first and nothing else ties it; one directory
     with twice the files of any other and a third of the group names
-    it alone. Otherwise the files scatter there, so the hub (the
-    heaviest file in the directory taken) is added (``src (cli.py)``),
-    or names the group alone when they scatter from the top. When two
-    or more directories are named, the leading folders they all share
-    are dropped too. Groups that still share a name, or name a folder
+    it alone. Otherwise the files scatter there, so the hub is added
+    (``src (cli.py)``), or names the group alone when they scatter
+    from the top. The hub is a ``top:`` file: the first of them inside
+    the one directory named, else the first, written as a short path
+    when it sits outside every named directory so the label does not
+    claim it lives there (``utils (state/app.ts)``). A plain directory
+    label whose hub sits outside it and carries half the weight inside
+    the group adds the hub too, since that one file is what holds the
+    group together (``markdown + slug (./main.go)``). When two or more
+    directories are named, the leading folders they all share are
+    dropped too. Groups that still share a name, or name a folder
     another label names too, get their hub added, as its path when the
     name already holds it.
     """
@@ -439,29 +465,73 @@ def label_groups(
     prefix = _named_prefix(
         [d for dirs, scattered in names if not scattered for d in dirs]
     )
-    labels, hubs = [], []
-    for (dirs, scattered), files in zip(names, ranked):
-        hub = _hub(files, skip, dirs[0] if len(dirs) == 1 else None)
+    weights = inside or [Counter()] * len(groups)
+    labels, hubs, texts = [], [], []
+    for (dirs, scattered), files, weight in zip(names, ranked, weights):
+        hub = _hub(files, skip, dirs)
+        text = _hub_text(hub, skip, dirs)
+        label = _text(dirs, scattered, text, prefix)
+        if (
+            not scattered
+            and _outside(hub, skip, dirs)
+            and _hub_led(hub, weight)
+        ):
+            label = f"{label} ({text})"
         hubs.append(hub)
-        labels.append(_text(dirs, scattered, hub, prefix))
+        texts.append(text)
+        labels.append(label)
     seen = Counter(labels)
     named = Counter(d for dirs, _ in names for d in set(dirs))
     return [
-        _distinct(label, hub, skip)
+        _distinct(label, hub, skip, text)
         if seen[label] > 1
         or (not scattered and any(named[d] > 1 for d in dirs))
         else label
-        for label, hub, (dirs, scattered) in zip(labels, hubs, names)
+        for label, hub, text, (dirs, scattered) in zip(
+            labels, hubs, texts, names
+        )
     ]
 
 
-def _hub(files: list[str], skip: int, directory: str | None) -> str:
-    """The heaviest of ``files`` inside ``directory``, if one is."""
-    if directory is not None:
-        for path in files:
-            if _under(path, skip, directory):
+def _hub(files: list[str], skip: int, dirs: list[str]) -> str:
+    """The first of the ``top:`` files inside the one directory named,
+    else the first ``top:`` file."""
+    if len(dirs) == 1:
+        for path in files[:_TOP_FILES]:
+            if _under(path, skip, dirs[0]):
                 return path
     return files[0]
+
+
+def _outside(hub: str, skip: int, dirs: list[str]) -> bool:
+    """Whether ``hub`` sits outside every named directory."""
+    return bool(dirs) and not any(_under(hub, skip, d) for d in dirs)
+
+
+def _hub_led(hub: str, inside: Counter[str]) -> bool:
+    """Whether ``hub`` carries at least half the weight inside its
+    group."""
+    # The inside counter holds each edge at both of its ends.
+    total = sum(inside.values())
+    return total > 0 and inside[hub] * 4 >= total
+
+
+def _hub_text(hub: str, skip: int, dirs: list[str]) -> str:
+    """The hub as a label shows it: its file name inside a named
+    directory, else its path from the deepest folder it shares with
+    them, keeping at least one folder (``./name`` at the top)."""
+    if not _outside(hub, skip, dirs):
+        return posixpath.basename(hub)
+    rel = hub.split("/")[skip:]
+    if len(rel) == 1:
+        return f"./{rel[0]}"
+    shared = min(
+        len(posixpath.commonprefix([rel[:-1], d.split("/")])) for d in dirs
+    )
+    rel = rel[min(shared, len(rel) - 2) :]
+    if len(rel) <= 2:
+        return "/".join(rel)
+    return f"{rel[0]}/…/{rel[-1]}"
 
 
 def _named_prefix(dirs: list[str]) -> int:
@@ -472,9 +542,8 @@ def _named_prefix(dirs: list[str]) -> int:
     return _shared_depth(dirs) if len(dirs) >= 2 else 0
 
 
-def _text(dirs: list[str], scattered: bool, hub: str, prefix: int) -> str:
+def _text(dirs: list[str], scattered: bool, name: str, prefix: int) -> str:
     shown = [_short("/".join(d.split("/")[prefix:])) for d in dirs]
-    name = posixpath.basename(hub)
     if not scattered:
         return " + ".join(shown)
     if not dirs or len(dirs[0].split("/")) <= prefix:
@@ -482,16 +551,18 @@ def _text(dirs: list[str], scattered: bool, hub: str, prefix: int) -> str:
     return f"{shown[0]} ({name})"
 
 
-def _distinct(label: str, hub: str, skip: int) -> str:
-    """``label`` told apart by its hub: the file name, or its path when
-    the file name is already in the label."""
+def _distinct(label: str, hub: str, skip: int, text: str) -> str:
+    """``label`` told apart by its hub: ``text``, or the hub's path when
+    the label already ends with its bare file name."""
     name = posixpath.basename(hub)
     where = _short("/".join(hub.split("/")[skip:]))
-    if label == name:
+    if label in (name, text):
         return where
-    if label.endswith(f" ({name})"):
+    if label.endswith(f" ({text})"):
+        if text != name:
+            return label
         return f"{label[: -len(name) - 3]} ({where})"
-    return f"{label} ({name})"
+    return f"{label} ({text})"
 
 
 def _name(group: list[str], skip: int) -> tuple[list[str], bool]:
@@ -540,9 +611,11 @@ def _dirs_at(group: list[str], skip: int, depth: int) -> list[tuple[str, int]]:
 
 
 def _short(directory: str) -> str:
-    """Keep the first two segments and the last of a long directory."""
+    """Keep the first two segments and the last of a directory deeper
+    than ``_WHOLE_DEPTH``; the middle of a shallower one often names the
+    subsystem, so it stays."""
     parts = directory.split("/")
-    if len(parts) <= 3:
+    if len(parts) <= _WHOLE_DEPTH:
         return directory
     return f"{parts[0]}/{parts[1]}/…/{parts[-1]}"
 
@@ -606,14 +679,36 @@ def _side(by_file: Counter[str], members: set[str]) -> list[str]:
     )[:2]
 
 
-def spans(group: list[str], skip: int) -> list[str]:
-    """The group's top-level directories (below the shared prefix),
-    most files first, when there are 3 or more of them."""
-    counts = Counter((p.split("/")[skip:-1] or ["."])[0] for p in group)
+def spans(group: list[str], skip: int) -> tuple[str, dict[str, int]]:
+    """The folders the group's files sit in, with file counts.
+
+    Counts start at the first level below the shared prefix and leave
+    out folders holding one file. While one folder holds every other
+    file, the counts move down inside it, so a group living under one
+    top folder (``crates/``) still shows what it spans. Returns the
+    folder the counts sit below (``""`` at the top) and up to 5
+    folders, most files first; ``("", {})`` when fewer than 3 remain.
+    """
+    below: list[str] = []
+    members = group
+    while True:
+        depth = skip + len(below)
+        counts = _span_counts(members, depth)
+        if len(counts) != 1 or "." in counts:
+            break
+        below.extend(counts)
+        members = [p for p in members if p.split("/")[depth] == below[-1]]
     if len(counts) < _MIN_FILES:
-        return []
+        return "", {}
     ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
-    return [d for d, _ in ranked[:_MAX_SPANS]]
+    return "/".join(below), dict(ranked[:_MAX_SPANS])
+
+
+def _span_counts(members: list[str], depth: int) -> dict[str, int]:
+    """Files per folder ``depth`` levels down (``.`` for files sitting
+    at that level), leaving out folders holding one file."""
+    counts = Counter((p.split("/")[depth:-1] or ["."])[0] for p in members)
+    return {d: n for d, n in counts.items() if n > 1}
 
 
 def splits(groups: list[list[str]]) -> list[tuple[str, int]]:
@@ -824,7 +919,9 @@ def _block(c: Community) -> str:
     if c.key_symbols:
         lines.append(f"   key: {', '.join(c.key_symbols)}")
     if c.spans:
-        lines.append(f"   spans: {', '.join(c.spans)}")
+        where = f" in {c.spans_in}" if c.spans_in else ""
+        counts = ", ".join(f"{d} {n}" for d, n in c.span_files.items())
+        lines.append(f"   spans{where}: {counts}")
     return "\n".join(lines)
 
 
@@ -887,8 +984,9 @@ def _target_text(
 ) -> str:
     by_id = {c.id: c for c in report.communities}
     if cid is None:
-        why = "small group" if links else "unconnected"
-        lines = [f"{path} is in no listed community ({why})"]
+        lines = [
+            f"{path} is in no listed community ({unlisted_why(report, path)})"
+        ]
     else:
         lines = [f"{path} is in:", _block(by_id[cid])]
     if links:
@@ -897,6 +995,18 @@ def _target_text(
             name = f"#{other} {by_id[other].label}" if other else "unlisted"
             lines.append(f"  {name}  {weight}")
     return "\n".join(lines)
+
+
+def unlisted_why(report: Report, path: str) -> str:
+    """Why ``path`` is in no listed community: the files it shares a
+    group too small to list with, or that it links to nothing."""
+    own = report.group_of.get(path)
+    mates = sorted(
+        p for p, g in report.group_of.items() if g == own and p != path
+    )
+    if own is None or not mates:
+        return "unconnected"
+    return f"small group with {', '.join(mates)}"
 
 
 def _links_of(report: Report, path: str) -> list[tuple[int | None, int]]:
@@ -922,7 +1032,7 @@ def _target_file(
     # Imported here: query imports this module for ``cohesion``.
     from dekko.analysis import query
 
-    path = strip_dot_slash(target)
+    path = repo_path(index.root_dir, target)
     if path in index.languages_by_path:
         return path, []
     match, candidates = query.resolve_target(index, target)

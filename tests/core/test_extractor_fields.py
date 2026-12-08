@@ -226,3 +226,19 @@ def test_js_private_name_field_is_a_field(tmp_path: Path) -> None:
     )["C"]
     assert f["#client"].type == "Client"
     assert f["#client"].inferred is True
+
+
+def test_ts_type_alias_object_members_are_fields(tmp_path: Path) -> None:
+    f = _tmp_fields(
+        tmp_path,
+        "p.ts",
+        "type Pending = {\n"
+        "  reject: (e: unknown) => void\n"
+        "  n: number\n"
+        "  inner: { x: Probe }\n"
+        "}\n",
+    )["Pending"]
+    assert f["reject"].type == "(e: unknown) => void"
+    assert f["n"] == Field("n", "number", 3)
+    assert f["inner"].type == "{ x: Probe }"
+    assert "x" not in f

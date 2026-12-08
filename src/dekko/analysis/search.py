@@ -188,12 +188,17 @@ def _candidate_text(sym: Symbol) -> str:
     field weighting is approximated by term repetition at
     candidate-construction time rather than by widening the shared
     dataclass. Repeat counts (name x3, doc x2, signature x1) are a
-    starting guess, not derived from tuning data.
+    starting guess, not derived from tuning data. The name's run-together
+    word joins (:func:`relevance.name_joins`) go in once: enough for a
+    query like ``getcwd`` to match ``getCwd``, while adding as little
+    length as possible to the BM25 length normalization every other
+    query sees.
     """
+    joins = " ".join(relevance.name_joins(sym.name))
     name_part = f"{sym.name} {sym.qualname}"
     doc_part = sym.doc or ""
     sig_part = signature(sym)
-    return " ".join([name_part] * 3 + [doc_part] * 2 + [sig_part])
+    return " ".join([name_part] * 3 + [doc_part] * 2 + [sig_part, joins])
 
 
 # Attribute name for the per-``MapIndex``-instance candidate cache
@@ -334,7 +339,9 @@ def rank(
     """
     candidates = _build_candidates(index, kinds)
     task = TaskContext(terms=_query_terms(query_text))
-    if not candidates or not task.terms:
+    if not task.terms:
+        return _named_hits(index, candidates, query_text.strip())
+    if not candidates:
         return []
     scorer = _CoverageAdjustedScorer(scorer or BM25Scorer())
     raw_relevance = scorer.score(task, candidates)
@@ -367,6 +374,23 @@ def rank(
         )
     )
     return hits
+
+
+def _named_hits(
+    index: MapIndex, candidates: list[Candidate], want: str
+) -> list[SearchHit]:
+    """Symbols named exactly ``want``, for a query with no searchable term.
+
+    A one-letter name (``c``) or a name that is a stopword (``find``)
+    leaves the scorer nothing to rank on, but the user typed a name.
+    """
+    named = [
+        index.symbols_by_id[c.id]
+        for c in candidates
+        if _exact_tier(index.symbols_by_id[c.id], want)
+    ]
+    named.sort(key=lambda s: (-_exact_tier(s, want), s.path, s.start_line))
+    return [SearchHit(symbol=s, score=1.0, relevance=1.0) for s in named]
 
 
 def _exact_tier(sym: Symbol, query_text: str) -> int:
@@ -538,6 +562,8 @@ def _exclusion_note(
             call with any excluded test symbols, confident or not.
     Returns:
         A one-line hint, or ``None`` when nothing is worth flagging.
+        With no hits it says the test symbols were not searched rather
+        than calling an empty result low-confidence.
     """
     if excluded_test_count <= 0:
         return None
@@ -546,6 +572,11 @@ def _exclusion_note(
     if top_score is not None and top_score >= LOW_CONFIDENCE_THRESHOLD:
         return None
     noun = "symbol" if excluded_test_count == 1 else "symbols"
+    if not hits:
+        return (
+            f"{excluded_test_count} test-file {noun} not searched, "
+            "re-run with --include-tests"
+        )
     return (
         f"{excluded_test_count} test-file {noun} excluded — "
         "low-confidence result, re-run with --include-tests"

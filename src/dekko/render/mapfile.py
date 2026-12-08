@@ -1599,6 +1599,7 @@ def _symbol_from_dict(d: dict) -> Symbol:
         literal_consumer=d.get("literal_consumer"),
         visibility=d.get("visibility"),
         fields=[_from_known(Field, f) for f in d.get("fields", [])],
+        scope=tuple(d["scope"]) if d.get("scope") else None,
     )
 
 

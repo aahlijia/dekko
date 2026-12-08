@@ -9,10 +9,13 @@ such as "run" or "new" can't turn into links.
 """
 
 import bisect
+import hashlib
+import itertools
 import posixpath
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -21,7 +24,7 @@ from dekko.core import languages, tier2
 from dekko.core import doc_edges
 from dekko.core import resolver as resolver_mod
 from dekko.core.model import TYPE_KINDS, FileMap, Symbol
-from dekko.core.walker import DOC_EXTENSIONS
+from dekko.core.walker import DOC_EXTENSIONS, list_files
 
 
 @dataclass(frozen=True)
@@ -60,8 +63,9 @@ class Candidate:
             (a code block), ``link`` (a link target), ``wiki`` (a
             ``[[wikilink]]``), ``route`` (a docs-site route such as
             ``/features/x``) or ``prose``.
-        shape: ``path``, ``qualified`` (dotted or ``::`` name) or
-            ``bare`` (one identifier).
+        shape: ``path``, ``qualified`` (dotted or ``::`` name),
+            ``bare`` (one identifier) or ``id`` (dekko's own symbol id,
+            ``path/to/file.py::Owner.name``).
         label: A link's text, empty for everything else.
         lang: The language a code block was tagged with, as dekko
             names it, so its names only match that language's code;
@@ -128,6 +132,11 @@ _IDENT = r"[A-Za-z_]\w*"
 _QUALIFIED_RE = re.compile(
     rf"(?<![\w.:/-]){_IDENT}(?:(?:\.|::){_IDENT})+(?![\w/(-]*/)"
 )
+# dekko's own symbol id: ``path/to/file.ts::Owner.name`` (``#2`` for an
+# overload).
+_SYMBOL_ID_RE = re.compile(
+    rf"[\w./@+-]+::{_IDENT}(?:(?:\.|::){_IDENT})*(?:#\d+)?"
+)
 _NAME_RE = re.compile(rf"[~!@]?({_IDENT}(?:(?:\.|::){_IDENT})*)(?:\(.*\))?")
 _PATH_RE = re.compile(
     r"(?<![\w./@+-])"
@@ -153,7 +162,14 @@ _WORD_RE = re.compile(r"\S+")
 _MD_LINK_RE = re.compile(
     r"!?\[([^\]]*)\]\(\s*<?([^()\[\]\s>]+)>?(?:\s+[^)]*)?\)"
 )
-_MD_REFDEF_RE = re.compile(r"^\s{0,3}\[([^\]]+)\]:\s*<?(\S+?)>?(?:\s.*)?$")
+# The tail of a link whose text wrapped onto this line from the last.
+_MD_LINK_TAIL_RE = re.compile(
+    r"^[^\[\]()`]*\]\(\s*<?([^()\[\]\s>]+)>?(?:\s+[^)]*)?\)"
+)
+# ``[^1]: text`` is a footnote, not a link target.
+_MD_REFDEF_RE = re.compile(
+    r"^\s{0,3}\[(?!\^)([^\]]+)\]:\s*<?(\S+?)>?(?:\s.*)?$"
+)
 _RST_LINK_RE = re.compile(r"`([^`<]*?)\s*<([^>`]+)>`__?")
 _RST_LITERAL_RE = re.compile(r"``(.+?)``")
 _RST_ROLE_RE = re.compile(r":[\w-]+(?::[\w-]+)?:`([^`]+)`")
@@ -161,7 +177,10 @@ _RST_INTERPRETED_RE = re.compile(r"(?<![`\w])`([^`]+)`(?!_)")
 _MD_SPAN_RE = re.compile(r"(`+)(.+?)(?<!`)\1(?!`)")
 _SCHEME_RE = re.compile(r"^[A-Za-z][\w+.-]*:")
 _ANCHOR_LINE_RE = re.compile(r"^L(\d+)(?:-L?(\d+))?$")
-_WIKI_RE = re.compile(r"!?\[\[(?!\s)([^\[\]\n]+?)(?<!\s)\]\]")
+# ``[[text]](https://...)`` is a Markdown link whose text has brackets.
+_WIKI_RE = re.compile(
+    r"!?\[\[(?!\s)([^\[\]\n]+?)(?<!\s)\]\](?!\([A-Za-z][\w+.-]*://)"
+)
 _HREF_RE = re.compile(r"""\bhref=["'](/[^"'#?\s]*)(?:#([^"'\s]*))?["']""")
 # ``:doc:`` alone: ``:external+numpy:doc:`` names another project's page.
 _RST_DOC_ROLE_RE = re.compile(r"(?<![\w:+-]):doc:`([^`]+)`")
@@ -174,10 +193,13 @@ _MYST_OPTION_RE = re.compile(r"^(?:---|[\w-]+:(?:\s|$))")
 # The block tag a toctree's body is read under; braces keep it apart
 # from any language tag ``_tag`` gives.
 _TOCTREE = "{toctree}"
-_HEADING_ID_RE = re.compile(r"\s*\{#([\w.:-]+)(?:\s+[^}]*)?\}\s*$")
+# ``{#id}``, and kramdown's ``{:#id}`` / ``{: #id}``.
+_HEADING_ID_RE = re.compile(r"\s*\{:?\s*#([\w.:-]+)(?:\s+[^}]*)?\}\s*$")
 
 _ATX_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*#*[ \t]*$")
 _SETEXT_RE = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
+_LIST_ITEM_RE = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)")
+_QUOTE_RE = re.compile(r"^ {0,3}>[ \t]?")
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)")
 _RST_ADORN_CHARS = "=-~^\"'`*+#:._<>!$%&,;/?@[]\\|{}()"
 _RST_DIRECTIVE_RE = re.compile(
@@ -279,6 +301,7 @@ def _scan_markdown(
     headings: list[tuple[int, int, str]] = []
     cands: list[Candidate] = []
     fence: tuple[str, str] | None = None
+    quoted_fence = ""
     underline = -1
     for i in range(body, len(lines)):
         line, num = lines[i], i + 1
@@ -288,8 +311,14 @@ def _scan_markdown(
             else:
                 cands += _block_candidates(line, num, fence[1])
             continue
+        quoted_fence = _quoted_fence(line, quoted_fence)
+        if quoted_fence:
+            # A code block inside a blockquote: its ``# hidden`` lines
+            # are code, not headings.
+            cands += _md_line_candidates(line, num)
+            continue
         opened = _FENCE_OPEN_RE.match(line)
-        if opened:
+        if opened and not _is_inline_span(line, opened):
             raw = opened.group(2)
             tag = _TOCTREE if raw.lower() == _TOCTREE else _tag(raw)
             fence = (opened.group(1), tag)
@@ -298,11 +327,30 @@ def _scan_markdown(
             continue
         heading = _md_heading(lines, i)
         if heading is not None:
-            headings.append((num, heading[0], heading[1]))
-            if heading[2]:
+            start, level, text, setext = heading
+            headings.append((start + 1, level, text))
+            if setext:
                 underline = i + 1
         cands += _md_line_candidates(line, num)
     return headings, cands
+
+
+def _is_inline_span(line: str, opened: re.Match[str]) -> bool:
+    """```` ```code``` ```` on one line: a backtick fence's info string
+    never holds a backtick, so this is an inline span, not a fence."""
+    return opened.group(1)[0] == "`" and "`" in line[opened.end(1) :]
+
+
+def _quoted_fence(line: str, opener: str) -> str:
+    """The opener of the blockquoted code block ``line`` is in, if any."""
+    quote = _QUOTE_RE.match(line)
+    if quote is None:
+        return ""
+    inner = line[quote.end() :]
+    if opener:
+        return "" if _closes_fence(inner, opener) else opener
+    opened = _FENCE_OPEN_RE.match(inner)
+    return opened.group(1) if opened else ""
 
 
 def _closes_fence(line: str, opener: str) -> bool:
@@ -314,20 +362,50 @@ def _closes_fence(line: str, opener: str) -> bool:
     )
 
 
-def _md_heading(lines: list[str], i: int) -> tuple[int, str, bool] | None:
-    """``(level, text, is_setext)`` when line ``i`` opens a heading."""
-    atx = _ATX_RE.match(lines[i])
+def _md_heading(lines: list[str], i: int) -> tuple[int, int, str, bool] | None:
+    """``(start, level, text, is_setext)`` when line ``i`` ends a heading.
+
+    ``start`` is the heading's first line index: a Setext heading's text
+    may run over several lines, and its section starts at the first so
+    links on the earlier lines land in it.
+    """
+    atx = _ATX_RE.match(_QUOTE_RE.sub("", lines[i], count=1))
     if atx:
-        return len(atx.group(1)), (atx.group(2) or "").strip(), False
-    line = lines[i]
-    if i + 1 >= len(lines) or not line.strip():
-        return None
-    if _FENCE_OPEN_RE.match(line) or _SETEXT_RE.match(line):
+        return i, len(atx.group(1)), (atx.group(2) or "").strip(), False
+    if i + 1 >= len(lines) or not _is_paragraph_line(lines[i]):
         return None
     under = _SETEXT_RE.match(lines[i + 1])
-    if not under or len(line) - len(line.lstrip()) > 3:
+    if not under:
         return None
-    return (1 if under.group(1)[0] == "=" else 2), line.strip(), True
+    start = i
+    while start > 0 and _is_paragraph_line(lines[start - 1]):
+        start -= 1
+    text = " ".join(line.strip() for line in lines[start : i + 1])
+    return start, (1 if under.group(1)[0] == "=" else 2), text, True
+
+
+def _is_paragraph_line(line: str) -> bool:
+    """A line a Setext underline can turn into heading text."""
+    return bool(
+        line.strip()
+        and len(line) - len(line.lstrip()) <= 3
+        and not _FENCE_OPEN_RE.match(line)
+        and not _SETEXT_RE.match(line)
+        and not _ATX_RE.match(line)
+        and not _LIST_ITEM_RE.match(line)
+        and not _QUOTE_RE.match(line)
+    )
+
+
+def _md_links(
+    line: str, outside: Callable[[re.Match[str]], bool]
+) -> list[re.Match[str]]:
+    """Markdown links on ``line``, the wrapped tail of one first."""
+    links = [m for m in _MD_LINK_RE.finditer(line) if outside(m)]
+    tail = _MD_LINK_TAIL_RE.match(line)
+    if tail and not any(m.start() < tail.end() for m in links):
+        links.insert(0, tail)
+    return links
 
 
 def _md_line_candidates(line: str, num: int) -> list[Candidate]:
@@ -346,16 +424,25 @@ def _md_line_candidates(line: str, num: int) -> list[Candidate]:
 
     # A wikilink to a code file or an attachment stays prose, so its
     # path reaches the code rules as it would without the brackets.
+    # Each pattern needs its literal marker, so most prose lines skip
+    # the regex passes outright.
     wikis = [
         m
-        for m in _WIKI_RE.finditer(line)
+        for m in (_WIKI_RE.finditer(line) if "[[" in line else ())
         if outside(m) and not doc_edges.names_a_file(_wiki_name(m.group(1)))
     ]
-    links = [m for m in _MD_LINK_RE.finditer(line) if outside(m)]
-    hrefs = [m for m in _HREF_RE.finditer(line) if outside(m)]
+    links = _md_links(line, outside) if "](" in line else []
+    hrefs = [
+        m
+        for m in (_HREF_RE.finditer(line) if "href=" in line else ())
+        if outside(m)
+    ]
     cands += [_wiki_candidate(m.group(1), num) for m in wikis]
     for m in links:
-        cands += _link_candidate(m.group(2), m.group(1), num)
+        if m.re is _MD_LINK_TAIL_RE:
+            cands += _link_candidate(m.group(1), "", num)
+        else:
+            cands += _link_candidate(m.group(2), m.group(1), num)
     cands += [
         Candidate(num, _route(m.group(1)), "route", "path", anchor=m[2] or "")
         for m in hrefs
@@ -364,9 +451,10 @@ def _md_line_candidates(line: str, num: int) -> list[Candidate]:
     rest = line
     for m in sorted([*wikis, *links], key=lambda m: m.start(), reverse=True):
         rest = rest[: m.start()] + " " + rest[m.end() :]
-    for m in _MD_SPAN_RE.finditer(rest):
-        cands += _span_candidates(m.group(2).strip(), num)
-    rest = _MD_SPAN_RE.sub(" ", rest)
+    if "`" in rest:
+        for m in _MD_SPAN_RE.finditer(rest):
+            cands += _span_candidates(m.group(2).strip(), num)
+        rest = _MD_SPAN_RE.sub(" ", rest)
     cands += _path_candidates(rest, num, "prose")
     return cands
 
@@ -519,7 +607,7 @@ def _fence_candidates(line: str, num: int, tag: str) -> list[Candidate]:
     """Paths from any code block; names only from code-language blocks."""
     if len(line) > _MAX_LINE:
         return []
-    text = _URL_RE.sub(" ", line)
+    text = _strip_urls(line)
     cands = _path_candidates(text, num, "fence")
     if tag and tag not in _NAME_TAGS:
         return cands
@@ -553,6 +641,10 @@ def _span_candidates(content: str, num: int) -> list[Candidate]:
     """What one inline code span refers to."""
     if not content:
         return []
+    if _SYMBOL_ID_RE.fullmatch(content) and _looks_like_path(
+        content.partition("::")[0]
+    ):
+        return [Candidate(num, content, "span", "id")]
     path = _whole_path(content)
     if path is not None:
         return [Candidate(num, path, "span", "path")]
@@ -561,7 +653,7 @@ def _span_candidates(content: str, num: int) -> list[Candidate]:
         text = name.group(1)
         shape = "bare" if re.fullmatch(_IDENT, text) else "qualified"
         return [Candidate(num, text, "span", shape)]
-    text = _URL_RE.sub(" ", content)
+    text = _strip_urls(content)
     cands = _path_candidates(text, num, "span")
     cands += [
         Candidate(num, name, "span", "qualified")
@@ -607,12 +699,17 @@ def _route(target: str) -> str:
 
 
 def _wiki_name(inner: str) -> str:
-    return inner.partition("|")[0].partition("#")[0].strip()
+    return _unescape_pipe(inner).partition("|")[0].partition("#")[0].strip()
+
+
+def _unescape_pipe(inner: str) -> str:
+    """``[[A\\|b]]`` escapes the pipe so a table cell holds the link."""
+    return inner.replace("\\|", "|")
 
 
 def _wiki_candidate(inner: str, num: int) -> Candidate:
     """``[[target#heading|alias]]`` as a ``wiki`` candidate."""
-    target, _, alias = inner.partition("|")
+    target, _, alias = _unescape_pipe(inner).partition("|")
     name, _, heading = target.partition("#")
     return Candidate(
         num, name.strip(), "wiki", "path", alias.strip(), "", heading.strip()
@@ -621,13 +718,38 @@ def _wiki_candidate(inner: str, num: int) -> Candidate:
 
 def _path_candidates(text: str, num: int, kind: str) -> list[Candidate]:
     """Path-shaped tokens in free text."""
-    text = _URL_RE.sub(" ", text)
+    text = _strip_urls(text)
     return [
         Candidate(num, _with_lines(m), kind, "path")
         for word in _words(text)
+        if _may_hold_path(word)
         for m in _PATH_RE.finditer(word)
         if _looks_like_path(m.group(1))
     ]
+
+
+def _strip_urls(text: str) -> str:
+    """``text`` with URLs and e-mail addresses blanked out.
+
+    Each of ``_URL_RE``'s two forms needs ``://`` or ``@``, so text with
+    neither skips the substitution.
+    """
+    if "://" in text or "@" in text:
+        return _URL_RE.sub(" ", text)
+    return text
+
+
+def _may_hold_path(word: str) -> bool:
+    """Whether a path token could sit in ``word``.
+
+    ``_looks_like_path`` accepts a token only when it has a ``/`` or a
+    file name whose extension (always starting with ``.``) names a
+    language or doc type. The token ends in a word character, so that
+    ``.`` is never the word's last character. Most prose words have
+    neither and skip the path pattern. If ``_looks_like_path`` ever
+    accepts a name with neither (``Makefile``), widen this to match.
+    """
+    return "/" in word or "." in word[:-1]
 
 
 def _whole_path(content: str) -> str | None:
@@ -682,12 +804,45 @@ MIN_BARE_LENGTH = 4
 # Names too generic to read as a reference to this repo's code even
 # when the repo happens to define one: language builtins and ambient
 # globals the resolver already treats as noise, plus a few method names
-# every codebase has.
+# every codebase has. A bare ``main`` in a doc is almost always the
+# branch; a doc naming the entry point gives its file path.
 NOISE_NAMES = (
     resolver_mod.AMBIENT_GLOBAL_NAMES
     | resolver_mod.BUILTIN_METHOD_NAMES
-    | frozenset({"clone", "iter_mut"})
+    | frozenset({"clone", "iter_mut", "main"})
 )
+
+# A bare name of only lowercase letters reads as a word first
+# (``provider``, ``name``): a setting, a field or a command as often as
+# this repo's symbol.
+_PLAIN_WORD_RE = re.compile(r"[a-z]+")
+
+# A capital right after a lowercase letter or digit (``addListeners``,
+# ``ErrorPage``): only code is spelled that way, so such a member name
+# may bind on its own; ``vim_mode`` or ``Value`` may not.
+_COMPOUND_RE = re.compile(r"[a-z0-9][A-Z]")
+
+# Standard library type and trait names: a doc naming one means the
+# language's own type, not a repo look-alike (a listing's
+# ``type Result<T>``), unless its section names that file too.
+STD_TYPE_NAMES = frozenset(
+    {
+        # Rust prelude and std.
+        "Option", "Result", "Vec", "String", "Box", "Rc", "Arc",
+        "Cell", "RefCell", "Mutex", "RwLock", "HashMap", "HashSet",
+        "BTreeMap", "BTreeSet", "VecDeque", "Path", "PathBuf",
+        "Iterator", "IntoIterator", "Clone", "Copy", "Default", "Debug",
+        "Display", "Drop", "PartialEq", "PartialOrd", "Hash", "From",
+        "Into", "TryFrom", "TryInto", "AsRef", "AsMut", "Deref",
+        "DerefMut", "FnMut", "FnOnce", "Send", "Sync", "Sized",
+        "ToString", "ToOwned", "Future", "Error",
+        # Java and Python.
+        "Object", "Integer", "Long", "Boolean", "Double", "Float",
+        "List", "Optional", "Collection", "Iterable", "Class", "Thread",
+        "Runnable", "Exception", "RuntimeException", "Override",
+        "Enum", "Dict", "Tuple",
+    }
+)  # fmt: skip
 
 # Members every type has through the language itself (``Foo.class``,
 # ``Foo.prototype``), never a missing member.
@@ -774,7 +929,6 @@ class _Tables:
     root: Path
     paths: set[str]
     docs: set[str]
-    top_level: set[str]
     by_qualname_suffix: dict[str, list[Symbol]]
     by_name: dict[str, list[Symbol]]
     by_path_suffix: dict[str, list[str]]
@@ -785,9 +939,81 @@ class _Tables:
     subtypes: set[str]
     line_counts: dict[str, int] = field(default_factory=dict)
 
+    @cached_property
+    def file_names(self) -> set[str]:
+        """The base name of every file in the repo, listed on first use."""
+        return {p.rsplit("/", 1)[-1] for p in list_files(self.root)}
+
+
+@dataclass
+class ParsedDoc:
+    """What parsing one doc yields, kept with its bytes' hash for reuse.
+
+    Attributes:
+        digest: Short content hash of the doc's bytes.
+        sections: ``parse_doc``'s sections.
+        groups: Each section's candidates (same order).
+        anchor_ids: The doc's HTML anchors, then its block ids.
+        routes: The routes its front matter gives it.
+    """
+
+    digest: str
+    sections: list[DocSection]
+    groups: list[list[Candidate]]
+    anchor_ids: list[tuple[int, str]]
+    routes: list[str]
+
+
+def parse_docs(
+    root: Path, doc_paths: list[str], prior: dict[str, ParsedDoc]
+) -> dict[str, ParsedDoc]:
+    """Parse every readable doc, reusing ``prior`` for unchanged bytes.
+
+    Args:
+        root: Repository root.
+        doc_paths: Repo-relative docs, as ``walker.discover_docs`` found
+            them.
+        prior: A previous run's results by path; an entry is reused only
+            when its digest matches the doc's bytes now.
+
+    Returns:
+        Path to parsed doc, in ``doc_paths`` order; a doc that can't be
+        read is left out.
+    """
+    parsed: dict[str, ParsedDoc] = {}
+    for path in doc_paths:
+        try:
+            raw = (root / path).read_bytes()
+        except OSError:
+            continue
+        digest = hashlib.sha256(raw).hexdigest()[:16]
+        old = prior.get(path)
+        if old is not None and old.digest == digest:
+            parsed[path] = old
+            continue
+        parsed[path] = _parse_doc_bytes(path, raw, digest)
+    return parsed
+
+
+def _parse_doc_bytes(path: str, raw: bytes, digest: str) -> ParsedDoc:
+    """Parse one doc's bytes, decoded as ``Path.read_text`` would."""
+    text = raw.decode("utf-8", errors="replace")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    sections, groups = parse_doc(path, text)
+    return ParsedDoc(
+        digest,
+        sections,
+        groups,
+        [*doc_edges.html_anchors(text), *doc_edges.block_anchors(text)],
+        doc_edges.front_matter_routes(path, text),
+    )
+
 
 def build_doc_index(
-    root: Path, doc_paths: list[str], files: list[FileMap]
+    root: Path,
+    doc_paths: list[str],
+    files: list[FileMap],
+    parsed: dict[str, ParsedDoc] | None = None,
 ) -> DocIndex:
     """Parse every doc and resolve its references against ``files``.
 
@@ -796,28 +1022,27 @@ def build_doc_index(
         doc_paths: Repo-relative docs, as ``walker.discover_docs`` found
             them.
         files: Every mapped code file.
+        parsed: ``parse_docs``' result for ``doc_paths``, when the
+            caller already has it.
 
     Returns:
         The doc index; a doc that can't be read is skipped.
     """
+    if parsed is None:
+        parsed = parse_docs(root, doc_paths, {})
     sections: list[DocSection] = []
     candidates: list[list[Candidate]] = []
-    read: list[str] = []
-    html_ids: dict[str, list[tuple[int, str]]] = {}
-    routes: dict[str, list[str]] = {}
-    for path in doc_paths:
-        try:
-            text = (root / path).read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        found, groups = parse_doc(path, text)
-        sections += found
-        candidates += groups
-        read.append(path)
-        html_ids[path] = doc_edges.html_anchors(text)
-        routes[path] = doc_edges.front_matter_routes(path, text)
+    for doc in parsed.values():
+        sections += doc.sections
+        candidates += doc.groups
     return resolve_docs(
-        root, sections, candidates, files, read, html_ids, routes
+        root,
+        sections,
+        candidates,
+        files,
+        list(parsed),
+        {path: doc.anchor_ids for path, doc in parsed.items()},
+        {path: doc.routes for path, doc in parsed.items()},
     )
 
 
@@ -827,7 +1052,7 @@ def resolve_docs(
     candidates: list[list[Candidate]],
     files: list[FileMap],
     doc_paths: list[str],
-    html_ids: dict[str, list[tuple[int, str]]] | None = None,
+    anchor_ids: dict[str, list[tuple[int, str]]] | None = None,
     routes: dict[str, list[str]] | None = None,
 ) -> DocIndex:
     """Resolve every section's candidates against the mapped code.
@@ -838,21 +1063,68 @@ def resolve_docs(
         candidates: Each section's candidates (same order).
         files: Every mapped code file.
         doc_paths: Every indexed doc, so doc-to-doc links are known.
-        html_ids: Doc → its HTML anchors (``id``/``name`` attributes),
-            which links between docs may target like headings.
+        anchor_ids: Doc → its HTML anchors (``id``/``name`` attributes)
+            and block ids, which links may target like headings.
         routes: Doc → the routes its front matter gives it.
 
     Returns:
         The sections with their links and dangling references.
     """
     tables = _tables(root, files, doc_paths)
-    docs = doc_edges.build_targets(root, sections, doc_paths, html_ids, routes)
+    docs = doc_edges.build_targets(
+        root, sections, doc_paths, anchor_ids, routes
+    )
     index = DocIndex(sections=list(sections))
-    for at, (section, group) in enumerate(zip(sections, candidates)):
-        for cand in group:
-            if not _resolve_doc_link(docs, at, section.path, cand, index):
-                _resolve_one(tables, at, section.path, cand, index)
+    for _, run in itertools.groupby(
+        range(len(sections)), key=lambda at: sections[at].path
+    ):
+        _resolve_doc(tables, docs, sections, candidates, list(run), index)
     return index
+
+
+def _resolve_doc(
+    t: _Tables,
+    docs: doc_edges.DocTargets,
+    sections: list[DocSection],
+    candidates: list[list[Candidate]],
+    ats: list[int],
+    index: DocIndex,
+) -> None:
+    """One doc's references, bare names last: whether a bare name may
+    bind depends on which files its section's other references name."""
+    first = len(index.links)
+    bare: list[tuple[int, Candidate]] = []
+    for at in ats:
+        doc = sections[at].path
+        for cand in candidates[at]:
+            if _resolve_doc_link(docs, at, doc, cand, index):
+                continue
+            if cand.shape == "bare":
+                bare.append((at, cand))
+            else:
+                _resolve_one(t, at, doc, cand, index)
+    if not bare:
+        return
+    linked = _linked_files(t, index.links[first:])
+    for at, cand in bare:
+        _resolve_one(
+            t, at, sections[at].path, cand, index, linked.get(at, set())
+        )
+    index.links[first:] = sorted(
+        index.links[first:], key=lambda link: (link.section, link.line)
+    )
+
+
+def _linked_files(t: _Tables, links: list[DocLink]) -> dict[int, set[str]]:
+    """Each section → the files its unambiguous references land in."""
+    out: dict[int, set[str]] = {}
+    for link in links:
+        if link.tier != AMBIGUOUS:
+            path = link.target
+            if path not in t.paths:
+                path = path.split("::", 1)[0]
+            out.setdefault(link.section, set()).add(path)
+    return out
 
 
 _DOC_ONLY_KINDS = frozenset({"wiki", "route"})
@@ -866,15 +1138,18 @@ def _resolve_doc_link(
     index: DocIndex,
 ) -> bool:
     """Record a link to another doc; ``False`` leaves it to code rules."""
-    verdict = doc_edges.resolve(docs, at, doc, cand)
-    if isinstance(verdict, doc_edges.DocEdge):
-        index.edges.append(verdict)
-    elif isinstance(verdict, doc_edges.Broken):
-        index.dangling.append(
-            DocDangling(at, cand.line, verdict.text, cand.kind, verdict.why)
-        )
-    elif cand.kind not in _DOC_ONLY_KINDS and cand.text:
-        return False
+    verdicts = doc_edges.resolve(docs, at, doc, cand)
+    if verdicts is None:
+        return cand.kind in _DOC_ONLY_KINDS or not cand.text
+    for verdict in verdicts:
+        if isinstance(verdict, doc_edges.DocEdge):
+            index.edges.append(verdict)
+        else:
+            index.dangling.append(
+                DocDangling(
+                    at, cand.line, verdict.text, cand.kind, verdict.why
+                )
+            )
     return True
 
 
@@ -891,12 +1166,10 @@ def _tables(root: Path, files: list[FileMap], doc_paths: list[str]) -> _Tables:
                 key = ".".join(parts[start:])
                 by_suffix.setdefault(key, []).append(sym)
     paths = {fm.path for fm in files}
-    top_level = {p.split("/", 1)[0] for p in (*paths, *doc_paths) if "/" in p}
     return _Tables(
         root=root,
         paths=paths,
         docs=set(doc_paths),
-        top_level=top_level,
         by_qualname_suffix=by_suffix,
         by_name=by_name,
         by_path_suffix=_suffixes(paths, lambda p: p),
@@ -919,9 +1192,12 @@ def _dir_extensions(paths: tuple[str, ...]) -> dict[str, set[str]]:
 
 
 def _module_of(path: str) -> str:
-    """A file's module path: no extension; a package index is its dir."""
+    """A file's module path: no extension; a package index is its dir,
+    and a Go file's package is its dir."""
     if "." not in path.rsplit("/", 1)[-1]:
         return path
+    if path.endswith(".go"):
+        return path.rpartition("/")[0]
     module, ext = path.rsplit(".", 1)
     stem = _PACKAGE_STEMS.get(ext)
     return module.removesuffix(stem) if stem else module
@@ -940,19 +1216,26 @@ def _suffixes(
 
 
 def _resolve_one(
-    t: _Tables, at: int, doc: str, cand: Candidate, index: DocIndex
+    t: _Tables,
+    at: int,
+    doc: str,
+    cand: Candidate,
+    index: DocIndex,
+    linked: set[str] | None = None,
 ) -> None:
     # Test fixtures define throwaway names (``Point.new``, ``lib.rs``)
     # that docs elsewhere use for other projects' code, so only a doc
     # that lives with the tests may name test code; exact paths still
     # resolve from anywhere.
     scope = _Scope(is_test_path(doc), _family(cand.lang), t.languages)
-    if cand.shape == "path":
+    if cand.shape == "id":
+        _resolve_id(t, at, doc, cand, index, scope)
+    elif cand.shape == "path":
         _resolve_path(t, at, doc, cand, index, scope)
     elif cand.shape == "qualified":
         _resolve_qualified(t, at, cand, index, scope)
     else:
-        _resolve_bare(t, at, cand, index, scope)
+        _resolve_bare(t, at, cand, index, scope, linked or set())
 
 
 @dataclass(frozen=True)
@@ -1072,6 +1355,34 @@ def _resolve_path(
         _dangle(index, at, cand, "missing", None)
 
 
+def _resolve_id(
+    t: _Tables,
+    at: int,
+    doc: str,
+    cand: Candidate,
+    index: DocIndex,
+    scope: _Scope,
+) -> None:
+    """``file.ts::Owner.name``: that file's symbol, by id or qualname."""
+    path, _, qualname = cand.text.partition("::")
+    if path not in t.paths:
+        alone = Candidate(cand.line, path, cand.kind, "path")
+        _resolve_path(t, at, doc, alone, index, scope)
+        return
+    key = qualname.split("#", 1)[0].replace("::", ".")
+    found = [
+        s.id
+        for s in t.symbols_in.get(path, [])
+        if s.id == cand.text or s.qualname.replace("::", ".") == key
+    ]
+    if cand.text in found:
+        found = [cand.text]
+    if found:
+        _emit(index, at, cand, found, EXTRACTED)
+    else:
+        _dangle(index, at, cand, "no-member", None)
+
+
 def _suffix_matches(t: _Tables, raw: str) -> list[str]:
     """Mapped files a partial path or bare file name ends with."""
     if raw.startswith(".."):
@@ -1084,34 +1395,45 @@ def _is_missing(
 ) -> bool:
     """Whether an unresolved path names a file this repo should have.
 
-    A bare file name, a path into an ignored or generated dir, or
-    another project's layout is not this repo's rot. A link counts when
-    its directory exists (read beside its doc, then from the root);
-    inline code, read from the root only, counts when its directory
-    already holds an indexed file of the same kind, the shape a renamed
-    or deleted file leaves behind.
+    A link is held to the path its author wrote (see
+    ``_link_is_missing``). Inline code is looser: a bare file name, a
+    path into an ignored or generated dir, or another project's layout
+    is not this repo's rot, so it counts only when its directory (read
+    from the root) already holds an indexed file of the same kind, the
+    shape a renamed or deleted file leaves behind.
     """
-    if "/" not in raw:
-        return False
     if any(p in t.docs or (t.root / p).exists() for p in options):
         return False
+    if cand.kind == "link":
+        return _link_is_missing(t, options, raw)
+    if "/" not in raw:
+        return False
     if "." not in raw.rsplit("/", 1)[-1]:
-        # A link with no extension is a docs-site route (``../perf/gpu``
+        # A path with no extension is a docs-site route (``../perf/gpu``
         # for ``gpu.md``, or a generated API page), not a file path.
         return False
-    if cand.kind != "link":
-        # ``./x`` names a base the doc doesn't give, and dot-dirs
-        # (``.github/``, ``.vscode/``) are conventions docs cite for
-        # the reader's own projects.
-        if raw.startswith("."):
-            return False
-        return _has_sibling_kind(t, options[-1])
-    return any(
-        not p.startswith("..")
-        and p.split("/", 1)[0] in t.top_level
-        and (t.root / p).parent.is_dir()
-        for p in options
-    )
+    # ``./x`` names a base the doc doesn't give, and dot-dirs
+    # (``.github/``, ``.vscode/``) are conventions docs cite for the
+    # reader's own projects.
+    if raw.startswith("."):
+        return False
+    return _has_sibling_kind(t, options[-1])
+
+
+def _link_is_missing(t: _Tables, options: list[str], raw: str) -> bool:
+    """Whether an explicit link target that reaches nothing is broken.
+
+    The author wrote the path out, so it is broken wherever it points,
+    unless it leaves the repo, names a page (``x.html`` that no source
+    doc builds, or an extensionless route) a checkout of sources can't
+    hold, or is a bare file name a vault resolves wherever the file is.
+    """
+    if all(p.startswith("..") for p in options):
+        return False
+    name = raw.rsplit("/", 1)[-1]
+    if "." not in name or name.lower().endswith((".html", ".htm")):
+        return False
+    return "/" in raw or name not in t.file_names
 
 
 def _has_sibling_kind(t: _Tables, path: str) -> bool:
@@ -1209,16 +1531,16 @@ def _resolve_qualified(
     parts = key.split(".")
     modules = scope.paths(t.modules.get("/".join(parts), []))
     if modules:
-        langs = [t.languages.get(p, "") for p in modules]
-        _emit(index, at, cand, modules, _module_tier(cand.text, langs))
+        tier = _module_tier(t, cand.text, modules, len(parts))
+        _emit(index, at, cand, modules, tier)
         return
     members, one_module, head = _module_members(t, parts, scope)
     if members:
-        langs = [s.language for s in members]
+        paths = [s.path for s in members]
         # In a code block a one-word head is far more often a local
         # variable (``cache.get(k)``) than a module.
         guess = not one_module or (cand.kind == "fence" and head == 1)
-        tier = INFERRED if guess else _module_tier(cand.text, langs)
+        tier = INFERRED if guess else _module_tier(t, cand.text, paths, head)
         _emit(index, at, cand, [s.id for s in members], tier)
         return
     owner = _known_type(t, parts, scope)
@@ -1243,18 +1565,32 @@ def _owner_is_unique(t: _Tables, key: str, text: str, scope: _Scope) -> bool:
     namespace ``data`` happens to hold a ``shape``. A ``::`` path is
     written through namespaces on purpose and needs no type.
     """
-    owner = key.rsplit(".", 1)[0]
+    owner, _, member = key.rpartition(".")
     types = [
         s
         for s in scope.symbols(_symbols_named(t, owner))
         if s.kind in TYPE_KINDS
     ]
     if len(types) > 1:
-        return False
+        # A same-named type with no supertype can't get the member by
+        # inheritance, so only the ones that could hold it count.
+        types = [
+            s for s in types if s.id in t.subtypes or _defines(t, s, member)
+        ]
+        if len(types) != 1:
+            return False
     if types or "::" in text:
         return True
     modules = scope.paths(t.modules.get(owner.replace(".", "/"), []))
     return len(modules) == 1
+
+
+def _defines(t: _Tables, owner: Symbol, member: str) -> bool:
+    qualname = f"{owner.qualname}.{member}".replace("::", ".")
+    return any(
+        s.qualname.replace("::", ".") == qualname
+        for s in t.symbols_in.get(owner.path, [])
+    )
 
 
 def _could_be_a_member(t: _Tables, owner: Symbol, name: str) -> bool:
@@ -1274,15 +1610,38 @@ def _could_be_a_member(t: _Tables, owner: Symbol, name: str) -> bool:
     return not resolver_mod.is_guarded_method_name(name, owner.path)
 
 
-def _module_tier(text: str, languages: list[str]) -> str:
+def _module_tier(t: _Tables, text: str, paths: list[str], written: int) -> str:
     """EXTRACTED when the reference spells the module path the way the
     target's language does (``a::b`` in Rust, ``a.b`` in Python);
-    a settings key like ``panel.option`` landing on Rust is a guess."""
+    a settings key like ``panel.option`` landing on Rust is a guess.
+
+    A Python path that starts at a package nested in another one
+    (``keras.saving`` for ``tensorflow/python/keras/saving``) is that
+    package's own import name, which another project may have; a
+    short module name (``resolver.link``) is the repo's shorthand.
+    """
     colon = "::" in text
     fits = all(
-        (_family(lang) in _COLON_FAMILIES) == colon for lang in languages
+        (_family(t.languages.get(p, "")) in _COLON_FAMILIES) == colon
+        for p in paths
     )
-    return EXTRACTED if fits else INFERRED
+    borrowed = any(
+        t.languages.get(p) == "python" and _starts_in_subpackage(t, p, written)
+        for p in paths
+    )
+    return EXTRACTED if fits and not borrowed else INFERRED
+
+
+def _starts_in_subpackage(t: _Tables, path: str, written: int) -> bool:
+    """Whether the last ``written`` segments of ``path``'s module start
+    at a package folder that sits inside another package."""
+    parts = _module_of(path).split("/")
+    first = len(parts) - written
+    if first < 1:
+        return False
+    package = "/".join(parts[: first + 1]) + "/__init__.py"
+    parent = "/".join(parts[:first]) + "/__init__.py"
+    return package in t.paths and parent in t.paths
 
 
 def _module_members(
@@ -1308,7 +1667,7 @@ def _module_members(
             ]
         )
         if found:
-            return found, len(modules) == 1, split
+            return found, len({_module_of(p) for p in modules}) == 1, split
     return [], False, 0
 
 
@@ -1328,10 +1687,69 @@ def _known_type(t: _Tables, parts: list[str], scope: _Scope) -> Symbol | None:
 
 
 def _resolve_bare(
-    t: _Tables, at: int, cand: Candidate, index: DocIndex, scope: _Scope
+    t: _Tables,
+    at: int,
+    cand: Candidate,
+    index: DocIndex,
+    scope: _Scope,
+    linked: set[str],
 ) -> None:
+    """A bare name binds to the symbols that carry it in a file its
+    section names elsewhere, or else only when some home is one the
+    name alone can stand for."""
     name = cand.text
     if len(name) < MIN_BARE_LENGTH or name in NOISE_NAMES:
         return
-    symbols = scope.symbols(t.by_name.get(name, []))
-    _emit(index, at, cand, [s.id for s in symbols], INFERRED)
+    symbols = _without_own_constructors(
+        t, scope.symbols(t.by_name.get(name, []))
+    )
+    if len(symbols) > MAX_CANDIDATES:
+        return
+    named = [s for s in symbols if s.path in linked]
+    if named:
+        _emit(index, at, cand, [s.id for s in named], INFERRED)
+    elif any(not _needs_support(t, s, name) for s in symbols):
+        # A rival home that needs support keeps the row ambiguous
+        # rather than leaving the free one as a sure pick.
+        _emit(index, at, cand, [s.id for s in symbols], INFERRED)
+
+
+def _without_own_constructors(
+    t: _Tables, symbols: list[Symbol]
+) -> list[Symbol]:
+    """``ErrorPage`` names the class, not also each of its constructors."""
+    ctors = {
+        c.id
+        for s in symbols
+        if s.kind in TYPE_KINDS
+        for c in resolver_mod.constructors_of(s, t.by_name)
+    }
+    return [s for s in symbols if s.id not in ctors]
+
+
+def _needs_support(t: _Tables, sym: Symbol, name: str) -> bool:
+    """Whether a bare name is too weak, on its own, to mean ``sym``.
+
+    A plain lowercase word is as likely a setting, a field or a command;
+    a member is reached through its owner, which a bare name doesn't
+    give, unless only code could be spelled like it; a module-private
+    variable is one file's detail; a standard type name means the
+    language's own type.
+    """
+    return (
+        _PLAIN_WORD_RE.fullmatch(name) is not None
+        or name in STD_TYPE_NAMES
+        or (sym.kind == "variable" and not sym.exported)
+        or (_COMPOUND_RE.search(name) is None and _is_member(t, sym))
+    )
+
+
+def _is_member(t: _Tables, sym: Symbol) -> bool:
+    """A method, or a symbol nested in another symbol of its file."""
+    if sym.kind == "method":
+        return True
+    owner = sym.qualname.replace("::", ".").rpartition(".")[0]
+    return bool(owner) and any(
+        s.qualname.replace("::", ".") == owner
+        for s in t.symbols_in.get(sym.path, [])
+    )

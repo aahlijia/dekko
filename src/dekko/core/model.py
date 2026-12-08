@@ -181,11 +181,18 @@ class Symbol:
             (package-private, not an interface member), ``None`` for no
             limit dekko applies (``public``, ``protected``, Kotlin
             ``internal``, a member of an anonymous or local class, and
-            every other language and kind). The resolver vetoes a pick
+            every other language and kind). TypeScript: ``"private"``
+            for a method marked ``private``. The resolver vetoes a pick
             the call site can't reach.
         fields: The fields a type declares, in source order. Only
             type-kind symbols (``TYPE_KINDS``) carry them; the resolver
             walks a chained receiver (``self.hub.call()``) through them.
+        scope: For a JS/TS function declared inside another function
+            (``function poll()``, ``const helper = () => ..``), the
+            first and last line of the block that declares it: a bare
+            call there names it. ``None`` at module level, for a
+            ``let``/``var`` helper (it can be reassigned) and for an
+            object-literal member (it escapes with its object).
     """
 
     id: str
@@ -206,6 +213,7 @@ class Symbol:
     literal_consumer: str | None = None
     visibility: str | None = None
     fields: list[Field] = field(default_factory=list)
+    scope: tuple[int, int] | None = None
 
 
 @dataclass
@@ -236,11 +244,11 @@ class RawCall:
             ``type:<Type>``, or ``?`` for anything an expression's text
             can't tell). A plain name or ``this.x`` takes the kind its
             declared type implies: ``String s`` is ``string``, ``File
-            f`` is ``type:File``. Set only
-            for a Java construction with at least one argument that
-            isn't ``?``; ``None`` otherwise. Read by
-            ``resolver._pick_constructor`` to rule out an overload
-            whose parameter a literal can't be.
+            f`` is ``type:File``. Set only for a Java construction or
+            method call with at least one argument that isn't ``?``;
+            ``None`` otherwise. Read by ``resolver._pick_constructor``
+            and ``resolver._java_overloads_by_count`` to rule out an
+            overload whose parameter a literal can't be.
         bound: What the callee text's first segment is lexically bound
             to (the receiver's head for ``x.m()``, the name itself for
             a bare ``f()``): ``"param"``, ``"local"``, or ``None`` for
@@ -258,15 +266,24 @@ class RawCall:
             as written. C++: when that head is a local (``bound ==
             "local"``: ``mlir::ShapedType``, ``const OpContext*``), or
             the target of a cast it was initialized from (``auto t =
-            cast<T>(..)`` records ``T``). Java: when the receiver is one
+            cast<T>(..)`` records ``T``). JS/TS: when that head is a
+            local, or an unbound name declared at module level, whose
+            declaration carries an annotation (``let c:
+            AbortController | undefined``) or an initializer that names
+            a type (``new Gate<M>()``, ``e as Foo``, ``await
+            fetch(..)`` as ``Response``). Java: when the receiver is one
             plain name bound to a parameter or a local
             (``MultipartConfigElement``, ``Map<String, String>``,
             ``var``), or the head of a chain whose calls take no
             arguments (``ds`` in ``ds.getConnection().getMetaData()
             .getURL()``, or ``this.x``). ``None`` when the declaration
             says nothing (``auto x = f()``, an untyped lambda
-            parameter), the head is neither, or the language doesn't
-            record it (only C++ and Java do).
+            parameter other than ``(x)`` passed last right after
+            ``X.class`` to a Java method, which is an ``X``), the head
+            is neither, or the language doesn't record it (only C++,
+            Java, JS/TS and Rust do). Rust: the primitive number a
+            receiver visibly is (a literal, an ``as`` cast to a number,
+            arithmetic on one: ``(x - 1.0).abs()`` records ``f64``).
             Read by the resolver's receiver walk, like a typed
             parameter.
         receiver_init: Java only: the class a local receiver is built

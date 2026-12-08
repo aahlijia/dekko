@@ -28,6 +28,7 @@ from multiprocessing.context import BaseContext
 from pathlib import Path
 
 from dekko.storage import cache as cache_mod
+from dekko.storage import doccache
 from dekko.storage import resolvecache
 from dekko import classify
 from dekko import selfcheck
@@ -43,7 +44,7 @@ from dekko.core.extractor import extract_file, looks_like_cpp_header
 from dekko.core.extractor_generic import extract_file_generic
 from dekko.core import languages
 from dekko.core.model import TYPE_KINDS, CallGraph, FileMap
-from dekko.render.render_json import render_json
+from dekko.render.render_json import render_json, replace_docs
 from dekko.core.resolver import (
     _run_pool_bounded,
     resolve,
@@ -390,6 +391,7 @@ def _summary(
     external: int,
     skipped: list[tuple[str, str]],
     outputs: list[Path],
+    docs: int = 0,
 ) -> str:
     """Build the human-readable run summary."""
     # A file whose grammar isn't installed
@@ -432,6 +434,8 @@ def _summary(
         f"  call edges: {edges} resolved, {ambiguous} ambiguous, "
         f"{external} external",
     ]
+    if docs:
+        lines.append(f"  docs: {docs} indexed (dekko summary --docs)")
 
     if skipped or errors or no_grammar:
         reasons = Counter(reason for _, reason in skipped)
@@ -472,54 +476,98 @@ def _map_run_is_noop(
     args: argparse.Namespace,
     cache: cache_mod.IncrementalCache | None,
     files: list[FileMap],
+    skipped: list[tuple[str, str]],
 ) -> bool:
-    """True when this run would re-write byte-identical output.
+    """True when the code side of the map needs no rewrite.
 
-    Guards a true no-op fast path for the default (non ``--full``)
-    ``dekko map`` path: when nothing needed re-parsing, no file was
-    added or removed since the cache was written, this run's discovery
-    options match the on-disk map's provenance, and that map was built
-    by the exact running dekko, re-serializing MAP.md/map.json/shards
-    would produce the same bytes already on disk — skip resolve() and
-    every render/write step entirely (prints a short summary unless
-    ``--quiet``) rather than paying that cost on every invocation.
-
-    The ``tool_version``/``spec_hash`` check exists because ``cache.
-    parsed == 0`` alone is not quite sufficient: it is trustworthy for
-    *the cache itself* (a cache from a different dekko build never
-    survives to be reused — see ``cache.py``), but
-    ``.dekko/cache.json`` and ``.dekko/map.json`` are two independent
-    files, and a hand-edited or otherwise desynced map.json could
-    still be stale even when the cache looks fully warm. The
-    ``doc_version`` check exists for the same reason but a distinct
-    axis: ``MAP_DOC_VERSION`` (the on-disk *format*, e.g. the
-    id-interning change) can bump independently of a package release
-    — ``tool_version``/``spec_hash`` alone would call an old-format
-    map.json "fresh" forever on an unchanged source tree, since
-    neither of them moves just because the serialization shape did.
-
-
+    Guards the fast paths of the default (non ``--full``) ``dekko
+    map``: when nothing needed re-parsing, no file was added or
+    removed since the cache was written, this run's discovery options
+    match the on-disk map's provenance, and that map was built by the
+    exact running dekko, re-serializing MAP.md and the code half of
+    map.json would produce the bytes already on disk. With no doc
+    changed either, nothing is written; with a doc changed, only
+    map.json's doc keys and provenance are (``_refresh_docs``).
 
     Args:
         root: Repository root.
         args: Parsed CLI arguments for this run.
         cache: The incremental cache used for this run, or ``None``
-            (``--no-json`` runs never take the fast path — there is no
+            (``--no-json`` runs never take the fast path: there is no
             map.json to compare against).
         files: This run's extraction results.
+        skipped: ``(path, reason)`` pairs from discovery, for the
+            provenance a doc refresh writes.
 
     Returns:
         True when the run's summary was printed and nothing else
         needs to happen.
     """
+    # The fast paths compare against and rewrite the canonical map; a
+    # run aimed elsewhere renders in full, or it would write nothing.
+    if args.output or args.json_output:
+        return False
+    doc = _unchanged_code_map(root, args, cache, files)
+    if doc is None:
+        return False
+    doc_paths = discover_doc_paths(root, args)
+    if _docs_changed(root, doc_paths, doc["provenance"]):
+        _refresh_docs(root, args, files, skipped, doc_paths, doc)
+        return True
+    if not args.quiet:
+        commit = (doc["provenance"].get("git_commit") or "no git")[:12]
+        print(
+            f"dekko: unchanged ({len(files)} files, commit {commit}) "
+            "\u2014 nothing written"
+        )
+    return True
+
+
+def _unchanged_code_map(
+    root: Path,
+    args: argparse.Namespace,
+    cache: cache_mod.IncrementalCache | None,
+    files: list[FileMap],
+) -> dict | None:
+    """The parsed ``map.json`` when its code side matches this run.
+
+    Read as plain JSON, not through ``load_map``: the checks need only
+    the provenance and two top-level keys, and a doc refresh writes the
+    document back with its code keys untouched.
+
+    The ``tool_version``/``spec_hash`` check exists because ``cache.
+    parsed == 0`` alone is not quite sufficient: it is trustworthy for
+    *the cache itself* (a cache from a different dekko build never
+    survives to be reused, see ``cache.py``), but
+    ``.dekko/cache.json`` and ``.dekko/map.json`` are two independent
+    files, and a hand-edited or otherwise desynced map.json could
+    still be stale even when the cache looks fully warm. The
+    ``version`` check exists for the same reason on a distinct axis:
+    ``MAP_DOC_VERSION`` (the on-disk *format*) can bump independently
+    of a package release, and ``tool_version``/``spec_hash`` alone
+    would call an old-format map.json "fresh" forever on an unchanged
+    source tree. A map newer than this build still raises the typed
+    format error ``load_map`` would.
+
+    Returns:
+        The document, or ``None`` when the code side must be rebuilt.
+    """
     if getattr(args, "full", False) or cache is None:
-        return False
+        return None
     if cache.parsed != 0 or not cache.unchanged([fm.path for fm in files]):
-        return False
-    index = mapfile.load_map(root)
-    if index is None or not index.provenance:
-        return False
-    prov = index.provenance
+        return None
+    try:
+        doc = mapfile._json_loads(
+            (root / cache_mod.CACHE_DIR / "map.json").read_bytes()
+        )
+    except (OSError, ValueError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    version = mapfile._check_doc_version(doc.get("version", 1))
+    prov = doc.get("provenance")
+    if not isinstance(prov, dict) or not prov:
+        return None
     options_match = (
         prov.get("subpath") == args.subpath
         and prov.get("excludes", []) == list(args.exclude)
@@ -530,33 +578,68 @@ def _map_run_is_noop(
     version_match = (
         prov.get("tool_version") == selfcheck.loaded_version()
         and prov.get("spec_hash") == selfcheck.loaded_spec()
-        and index.doc_version == mapfile.MAP_DOC_VERSION
+        and version == mapfile.MAP_DOC_VERSION
         # A same-version map from before communities were stored.
-        and index.has_communities
+        and doc.get("communities") is not None
     )
-    if not (options_match and version_match):
-        return False
-    if _docs_changed(root, args, prov):
-        return False
+    return doc if options_match and version_match else None
+
+
+def _refresh_docs(
+    root: Path,
+    args: argparse.Namespace,
+    files: list[FileMap],
+    skipped: list[tuple[str, str]],
+    doc_paths: list[str],
+    doc: dict,
+) -> None:
+    """Re-index the docs into an otherwise unchanged ``map.json``.
+
+    The code, its call graph and communities, MAP.md and both caches
+    are what a full run would write again byte for byte, so they stay.
+    """
+    json_path = root / cache_mod.CACHE_DIR / "map.json"
+    docs = _doc_index(root, args, doc_paths, files, json_path.parent)
+    provenance = mapfile.compute_provenance(
+        root,
+        [fm.path for fm in files],
+        subpath=args.subpath,
+        excludes=tuple(args.exclude),
+        max_file_size=args.max_file_size,
+        graph=CallGraph(),
+        skipped=skipped,
+        follow_symlinks=getattr(args, "follow_symlinks", False),
+        doc_paths=doc_paths,
+    )
+    # The ambiguity counts come from the call graph, which is kept.
+    old = doc["provenance"]
+    provenance["ambiguous_sites"] = old.get("ambiguous_sites", 0)
+    provenance["ambiguous_rate"] = old.get("ambiguous_rate", 0.0)
+    mapfile.atomic_write_bytes(json_path, replace_docs(doc, provenance, docs))
+    mapfile.write_provenance_sidecar(root, provenance)
     if not args.quiet:
-        commit = (prov.get("git_commit") or "no git")[:12]
         print(
-            f"dekko: unchanged ({len(files)} files, commit {commit}) "
-            "— nothing written"
+            _summary(
+                files,
+                edges=len(doc.get("edges", [])),
+                ambiguous=len(doc.get("ambiguous", [])),
+                external=len(doc.get("external", [])),
+                skipped=skipped,
+                outputs=[json_path],
+                docs=_doc_count(docs),
+            )
         )
-    return True
 
 
-def _docs_changed(root: Path, args: argparse.Namespace, prov: dict) -> bool:
+def _docs_changed(root: Path, paths: list[str], prov: dict) -> bool:
     """Whether any doc was added, removed or touched since ``prov``.
 
     By stat signature alone: a touched-but-identical doc only costs a
-    re-render, while a missed edit would leave its links stale.
+    doc refresh, while a missed edit would leave its links stale.
     """
     recorded = prov.get("doc_stat")
     if recorded is None:
         return True
-    paths = discover_doc_paths(root, args)
     if set(paths) != set(recorded):
         return True
     return any(mapfile._stat_sig(root / rel) != recorded[rel] for rel in paths)
@@ -612,6 +695,7 @@ def _maybe_short_circuit(
     args: argparse.Namespace,
     cache: cache_mod.IncrementalCache | None,
     files: list[FileMap],
+    skipped: list[tuple[str, str]],
 ) -> int | None:
     """Either of ``run_map``'s two pre-write early-exit checks.
 
@@ -624,7 +708,7 @@ def _maybe_short_circuit(
         ``0`` (unchanged no-op), ``2`` (refused scoped overwrite), or
         ``None`` to let the write proceed.
     """
-    if _map_run_is_noop(root, args, cache, files):
+    if _map_run_is_noop(root, args, cache, files, skipped):
         return 0
     if _maybe_block_scoped_overwrite(root, args, len(files)):
         return 2
@@ -725,7 +809,7 @@ def run_map(args: argparse.Namespace, persist_excludes: bool = True) -> int:
 
     _maybe_persist_excludes(root, args, persist_excludes)
 
-    early_exit = _maybe_short_circuit(root, args, cache, files)
+    early_exit = _maybe_short_circuit(root, args, cache, files, skipped)
     if early_exit is not None:
         return early_exit
 
@@ -735,7 +819,9 @@ def run_map(args: argparse.Namespace, persist_excludes: bool = True) -> int:
         root=root,
         reuse=_reuse_plan(root, args, cache, files),
     )
-    outputs = write_map(root, args, files, graph, cache, skipped, elapsed_ms)
+    outputs, docs = write_map(
+        root, args, files, graph, cache, skipped, elapsed_ms
+    )
 
     if not args.quiet:
         print(
@@ -746,6 +832,7 @@ def run_map(args: argparse.Namespace, persist_excludes: bool = True) -> int:
                 external=len(graph.external),
                 skipped=skipped,
                 outputs=outputs,
+                docs=docs,
             )
         )
     return 0
@@ -759,7 +846,7 @@ def write_map(
     cache: cache_mod.IncrementalCache | None,
     skipped: list[tuple[str, str]],
     elapsed_ms: int,
-) -> list[Path]:
+) -> tuple[list[Path], int]:
     """Write an extracted, resolved tree as the map: pages, JSON, caches.
 
     ``run_map``'s output half, shared with a stale-map ``diff`` or
@@ -778,13 +865,18 @@ def write_map(
         elapsed_ms: Extraction wall time, for MAP.md's run line.
 
     Returns:
-        Every path written, for the run summary.
+        Every path written and how many docs the map indexed, for the
+        run summary.
     """
     label = root.name + (f"/{args.subpath}" if args.subpath else "")
 
     md_path, json_path = resolve_outputs(root, args.output, args.json_output)
+    # A map written elsewhere leaves the tree's .dekko/ alone.
+    dekko_dir = (root / cache_mod.CACHE_DIR).resolve()
+    in_tree = json_path.resolve().parent == dekko_dir
 
-    cache_mod.ensure_dir(root)
+    if in_tree or md_path.resolve().parent == dekko_dir:
+        cache_mod.ensure_dir(root)
     outputs: list[Path] = []
     md_path.parent.mkdir(parents=True, exist_ok=True)
     shard = _resolve_shard(
@@ -807,14 +899,14 @@ def write_map(
         order=getattr(args, "order", "path"),
     )
     outputs += _write_pages(md_path, pages)
+    docs = 0
     if not args.no_json:
-        outputs.append(
-            _write_json_output(
-                root, args, files, graph, label, json_path, skipped
-            )
+        json_out, docs = _write_json_output(
+            root, args, files, graph, label, json_path, skipped
         )
+        outputs.append(json_out)
 
-    if cache is not None:
+    if cache is not None and in_tree:
         cache_mod.save(root, cache)
         # Written on every successful run, gate hit or miss: a miss that
         # left no cache behind would make the next run miss too, forever.
@@ -822,7 +914,7 @@ def write_map(
             root, resolver_mod.partition_resolution(files, graph), cache
         )
 
-    return outputs
+    return outputs, docs
 
 
 def _write_json_output(
@@ -833,7 +925,7 @@ def _write_json_output(
     label: str,
     json_path: Path,
     skipped: list[tuple[str, str]],
-) -> Path:
+) -> tuple[Path, int]:
     """Write ``map.json`` (and its provenance sidecar) for a map run.
 
     Split out of ``run_map`` to keep it under the complexity budget.
@@ -856,10 +948,15 @@ def _write_json_output(
         skipped: ``(path, reason)`` pairs from discovery.
 
     Returns:
-        ``json_path``, for the caller's ``outputs`` list.
+        ``json_path``, for the caller's ``outputs`` list, and how many
+        docs the map indexed.
     """
     doc_paths = discover_doc_paths(root, args)
-    docs = docs_mod.build_doc_index(root, doc_paths, files)
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    # Only a folder that holds a map.json is a map folder; a map.json
+    # renamed to some other file name gets no cache beside it.
+    cache_dir = json_path.parent if json_path.name == "map.json" else None
+    docs = _doc_index(root, args, doc_paths, files, cache_dir)
     provenance = mapfile.compute_provenance(
         root,
         [fm.path for fm in files],
@@ -872,7 +969,6 @@ def _write_json_output(
         doc_paths=doc_paths,
     )
     groups = communities.cluster(mapfile.index_from_maps(files, graph, label))
-    json_path.parent.mkdir(parents=True, exist_ok=True)
     mapfile.atomic_write_bytes(
         json_path,
         render_json(
@@ -881,7 +977,41 @@ def _write_json_output(
     )
     if json_path == root / cache_mod.CACHE_DIR / "map.json":
         mapfile.write_provenance_sidecar(root, provenance)
-    return json_path
+    return json_path, _doc_count(docs)
+
+
+def _doc_count(docs: docs_mod.DocIndex) -> int:
+    """How many docs an index holds: every one has a title section."""
+    return len({s.path for s in docs.sections})
+
+
+def _doc_index(
+    root: Path,
+    args: argparse.Namespace,
+    doc_paths: list[str],
+    files: list[FileMap],
+    cache_dir: Path | None,
+) -> docs_mod.DocIndex:
+    """Index the docs, re-parsing only those changed since the last run.
+
+    Args:
+        root: Repository root.
+        args: Parsed map arguments; ``--full`` re-parses every doc.
+        doc_paths: The docs this run indexes.
+        files: Every mapped code file.
+        cache_dir: The folder ``map.json`` goes to, where the parses
+            are kept for the next run; ``None`` keeps none.
+
+    Returns:
+        The doc index.
+    """
+    prior: dict[str, docs_mod.ParsedDoc] = {}
+    if cache_dir is not None and not getattr(args, "full", False):
+        prior = doccache.load(cache_dir)
+    parsed = docs_mod.parse_docs(root, doc_paths, prior)
+    if cache_dir is not None:
+        doccache.save(cache_dir, parsed)
+    return docs_mod.build_doc_index(root, doc_paths, files, parsed)
 
 
 def discover_doc_paths(root: Path, args: argparse.Namespace) -> list[str]:
@@ -1072,6 +1202,47 @@ def _locked_regen(root: Path) -> tuple[mapfile.MapIndex | None, int]:
         return index, 0
 
 
+def ancestor_map_root(path: Path) -> Path | None:
+    """Nearest ancestor directory (at or above ``path``) already
+    holding a ``.dekko/`` map, or ``None``.
+
+    Checks for an existing map *before* checking for a ``.git``
+    boundary at each level, not after -- the directory holding the map
+    is almost always also the git root (an ordinary top-level
+    ``dekko map .``), so checking ``.git`` first would immediately
+    short-circuit the walk right at the one directory this function
+    exists to find, defeating the check in the overwhelmingly common
+    case. A ``.git`` found at a level with no map of its own still
+    stops the walk (return ``None``) -- that boundary marks a distinct,
+    nested git repository (e.g. a submodule) between ``path`` and
+    whatever might be further up, not a subtree of the same repo.
+    Mapping a nested git repo as its own root is a legitimate,
+    intentional use case, not the footgun this function exists to
+    catch -- ``path`` itself is checked first (not just its ancestors)
+    so that mapping a submodule directory directly is never flagged,
+    regardless of what sits above it, and a directory that already has
+    its own map is never reported as its own "ancestor" (re-mapping a
+    directory in place is not the orphan-root surprise). A submodule's
+    ``.git`` is often a file (pointing at ``.git/modules/<name>``)
+    rather than a directory in modern git -- ``Path.exists()`` is true
+    for either, so no special-casing needed.
+    """
+    target = path.resolve()
+    current = target
+    while True:
+        has_map = (current / ".dekko" / "map.json").exists() or (
+            current / ".dekko" / "provenance.json"
+        ).exists()
+        if has_map:
+            return current if current != target else None
+        if (current / ".git").exists():
+            return None
+        parent = current.parent
+        if parent == current:
+            return None
+        current = parent
+
+
 def load_or_regen(
     root: Path, no_regen: bool
 ) -> tuple[mapfile.MapIndex | None, int]:
@@ -1122,7 +1293,10 @@ def load_or_regen(
 
     _note_foreign_build(fresh)
     _note_regen(root, mapped)
+    start = time.perf_counter()
     regenerated, code = _locked_regen(root)
+    if regenerated is not None and mapped is not None:
+        _note_regen_time(time.perf_counter() - start)
     if regenerated is None and fresh is not None and fresh.process_outdated:
         # An outdated long-lived process whose delegated regen failed
         # (broken install, timeout). It must not fall back to
@@ -1208,6 +1382,23 @@ def _note_regen(root: Path, count: int | None) -> None:
     print(
         f"note: map is stale; regenerating {count} mapped {noun} "
         "before answering",
+        file=sys.stderr,
+    )
+
+
+# A stale-map regen that took longer than this is reported once it's
+# done, so a read that paused for it says why. Below it the wait is
+# not worth a line.
+_REGEN_TIME_NOTE_SECONDS = 2.0
+
+
+def _note_regen_time(seconds: float) -> None:
+    """Say how long a stale-map regen held up this read, when it's long."""
+    if seconds < _REGEN_TIME_NOTE_SECONDS:
+        return
+
+    print(
+        f"note: the stale map took {seconds:.1f} s to regenerate",
         file=sys.stderr,
     )
 

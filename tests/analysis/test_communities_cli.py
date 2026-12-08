@@ -49,6 +49,33 @@ def test_listing_shows_communities_and_bridges(
     assert "bridges:\n  #1 <-> #2" in out
 
 
+def _spread_over_three_folders() -> dict[str, str]:
+    """One hub that files in three folders under ``pkg/`` call."""
+    sources = {"pkg/hub.py": "def h():\n    return 1\n"}
+    for folder in ("a", "b", "c", "tools"):
+        for n in (1, 2) if folder != "tools" else (1,):
+            sources[f"pkg/{folder}/m{n}.py"] = (
+                f"from pkg.hub import h\n\n\ndef f{n}():\n    h()\n    h()\n"
+            )
+    sources["run.py"] = "from pkg.hub import h\n\n\ndef run():\n    h()\n"
+    return sources
+
+
+def test_a_listing_row_counts_the_folders_it_spans(
+    make_mapped_repo: RepoFactory, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = make_mapped_repo(_spread_over_three_folders())
+
+    assert _run(root) == 0
+    out = capsys.readouterr().out
+    assert "   spans in pkg: a 2, b 2, c 2" in out.splitlines()
+
+    assert _run(root, "--json") == 0
+    row = json.loads(capsys.readouterr().out)["communities"][0]
+    assert (row["spans"], row["spans_in"]) == (["a", "b", "c"], "pkg")
+    assert row["span_files"] == {"a": 2, "b": 2, "c": 2}
+
+
 def test_limit_caps_the_communities_listed(
     root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -78,6 +105,12 @@ def test_json_lists_every_community(
     assert doc["view"] == "default"
     assert [c["label"] for c in doc["communities"]] == ["lib", "app"]
     assert doc["bridges"][0]["first"] == 1
+    first = doc["communities"][0]
+    assert (first["spans"], first["spans_in"], first["span_files"]) == (
+        [],
+        "",
+        {},
+    )
 
 
 def test_a_file_target_shows_its_community_and_links(

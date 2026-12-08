@@ -86,9 +86,9 @@ def test_outline_of_a_doc_is_its_heading_tree(
     lines = out.splitlines()
     assert lines[0] == (
         "outline: docs/guide/setup.md  [markdown]  "
-        "2 sections · 1 code link · 2 doc links"
+        "2 sections · 1 code link · 3 doc links"
     )
-    assert lines[1] == "  1-6  Setup  (2 doc)"
+    assert lines[1] == "  1-6  Setup  (3 doc)"
     assert lines[2] == "    7-9  Usage  (1 code)"
 
 
@@ -182,19 +182,19 @@ def test_summary_of_a_doc_heavy_repo_has_a_docs_section(
 
     assert code == 0
     lines = out.splitlines()
-    start = lines.index("docs: 7 files in 4 dirs (most docs first):")
+    start = lines.index("docs: 8 files in 4 dirs (most docs first):")
     assert lines[start + 1 : start + 5] == [
-        "     4  ./",
+        "     5  ./",
         "     1  Projects/",
         "     1  a/",
         "     1  b/",
     ]
     assert (
-        "most linked docs: Home.md (2), Projects/Alpha.md (2), Beta.md (1), "
-        "diagram.md (1)"
+        "most linked docs: Projects/Alpha.md (3), Beta.md (2), Home.md (2), "
+        "diagram.md (2)"
     ) in lines
     assert "entry docs: a/index.md, b/index.md" in lines
-    assert "orphan docs (3): Orphan.md, a/index.md, b/index.md" in lines
+    assert "orphan docs (2): Orphan.md, Wikiforms.md" in lines
 
 
 def test_summary_of_a_code_repo_leaves_docs_out_unless_asked(
@@ -208,7 +208,8 @@ def test_summary_of_a_code_repo_leaves_docs_out_unless_asked(
     _, plain, _ = _run(capsys, "summary", "--root", str(tmp_path))
     _, asked, _ = _run(capsys, "summary", "--docs", "--root", str(tmp_path))
 
-    assert "docs:" not in plain
+    assert "docs: 1 file in 1 dir" not in plain
+    assert "docs: 1 file indexed (summary --docs for the doc section)" in plain
     assert "docs: 1 file in 1 dir (most docs first):" in asked
 
 
@@ -293,6 +294,24 @@ def test_doc_communities_leave_tables_of_contents_out(
 
     assert "over 6 docs" in out.splitlines()[0]
     assert "SUMMARY.md" not in out
+
+
+def test_doc_community_names_an_outside_doc_that_leads_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Every link runs through start/intro.md; the guides are the majority.
+    back = "[s](../start/intro.md)"
+    files = {f"guide/g{n}.md": f"# g\n\n{back}\n" for n in range(3)}
+    files["notes/x.md"] = files["extra/y.md"] = f"# o\n\n{back}\n"
+    files["start/intro.md"] = "# s\n\n[x](../notes/x.md) [y](../extra/y.md)\n"
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text)
+    assert cli.main(["map", str(tmp_path), "--quiet"]) == 0
+
+    _, out, _ = _run(capsys, "communities", "--docs", "--root", str(tmp_path))
+
+    assert "#1 guide (start/intro.md)  6 docs, cohesion 1.00" in out
 
 
 def test_communities_of_one_doc(
@@ -454,6 +473,22 @@ def test_query_docs_on_a_doc_lists_what_links_to_it(
     ]
 
 
+def test_query_docs_never_shows_a_heading_a_link_missed(
+    site: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, _ = _run(
+        capsys,
+        "query",
+        "docs",
+        "docs/features/rules.mdx",
+        "--root",
+        str(site),
+    )
+
+    assert code == 0
+    assert "#nope" not in out
+
+
 def test_outline_keeps_what_fits_of_a_level_too_big_to_show_whole(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -537,3 +572,175 @@ def test_a_test_doc_left_out_with_tests_is_not_told_to_pass_tests(
 
     assert "pass --tests" not in out
     assert "table of contents" in out
+
+
+# --- doc targets ----------------------------------------------------------
+
+
+def test_query_docs_on_a_heading_lists_what_links_to_it(
+    vault: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, _ = _run(
+        capsys,
+        "query",
+        "docs",
+        "Projects/Alpha.md#goals",
+        "--root",
+        str(vault),
+    )
+
+    assert code == 0
+    assert out.splitlines()[:2] == [
+        "Beta.md:1  Beta  → #goals",
+        "Home.md:1  Home  → #Goals",
+    ]
+
+
+def test_query_docs_on_a_missing_heading_lists_the_headings(
+    vault: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, err = _run(
+        capsys, "query", "docs", "Projects/Alpha.md#Nope", "--root", str(vault)
+    )
+
+    assert code == 3
+    assert "no section 'Nope' in Projects/Alpha.md" in err
+    assert "  headings: Alpha, Goals" in err
+
+
+def _two_languages(root: Path) -> Path:
+    """The same three notes in ``en/`` and ``fr/``, linked by bare
+    wikilinks, so every link names a note in both folders."""
+    notes = {"Home": "[[Guide]]", "Guide": "[[Setup]] [[Home]]", "Setup": ""}
+    for lang in ("en", "fr"):
+        (root / lang).mkdir()
+        for name, body in notes.items():
+            (root / lang / f"{name}.md").write_text(f"# {name}\n{body}\n")
+    assert cli.main(["map", str(root), "--quiet"]) == 0
+    return root
+
+
+def test_trace_crosses_a_wikilink_picked_by_folder(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _two_languages(tmp_path)
+
+    code, out, _ = _run(
+        capsys, "trace", "fr/Home.md", "fr/Setup.md", "--root", str(root)
+    )
+
+    assert code == 0
+    assert out.splitlines() == ["fr/Home.md:2 -> fr/Guide.md:2 -> fr/Setup.md"]
+
+
+def test_doc_communities_count_wikilinks_picked_by_folder(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _two_languages(tmp_path)
+
+    _, out, _ = _run(capsys, "communities", "--docs", "--root", str(root))
+
+    assert out.splitlines()[0].startswith(
+        "dekko: 2 doc communities over 6 docs (0 unconnected"
+    )
+
+
+def test_query_docs_lists_a_picked_wikilink_on_its_pick_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _two_languages(tmp_path)
+
+    _, picked, _ = _run(
+        capsys, "query", "docs", "fr/Setup.md", "--root", str(root)
+    )
+    _, other, _ = _run(
+        capsys, "query", "docs", "en/Setup.md", "--root", str(root)
+    )
+
+    assert picked.splitlines()[0] == "fr/Guide.md:1  Guide"
+    assert "fr/Guide.md" not in other
+    assert other.splitlines()[0] == "en/Guide.md:1  Guide"
+
+
+def test_trace_from_a_doc_to_itself_is_one_hop(
+    vault: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, _ = _run(
+        capsys, "trace", "Home.md", "Home.md", "--root", str(vault)
+    )
+
+    assert code == 0
+    assert out.strip() == "Home.md"
+
+
+def test_trace_to_a_doc_that_is_not_indexed_says_so(
+    vault: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, err = _run(
+        capsys, "trace", "Home.md", "nope.md", "--root", str(vault)
+    )
+
+    assert code == 3
+    assert "'nope.md' is not an indexed doc" in err
+
+
+def test_trace_from_a_doc_with_no_links_says_why(
+    vault: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, err = _run(
+        capsys, "trace", "diagram.md", "Home.md", "--root", str(vault)
+    )
+
+    assert code == 1
+    assert "(diagram.md links to no other doc)" in err
+
+
+def _docs_repo(tmp_path: Path, files: dict[str, str]) -> Path:
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text)
+    assert cli.main(["map", str(tmp_path), "--quiet"]) == 0
+    return tmp_path
+
+
+def test_communities_of_a_doc_in_a_small_group_names_its_mate(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _docs_repo(
+        tmp_path, {"a.md": "# A\n\n[B](b.md)\n", "b.md": "# B\n"}
+    )
+
+    _, out, _ = _run(capsys, "communities", "a.md", "--root", str(root))
+
+    assert (
+        out.strip() == "a.md is in no listed community (small group with b.md)"
+    )
+
+
+def test_summary_says_how_many_orphans_it_left_out(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _docs_repo(tmp_path, {f"n{i}.md": f"# N{i}\n" for i in range(7)})
+
+    _, out, _ = _run(capsys, "summary", "--root", str(root))
+
+    assert "orphan docs (7): n0.md, n1.md, n2.md, n3.md, n4.md, +2 more" in out
+
+
+def test_outline_of_a_folder_of_docs_sizes_the_docs(
+    vault: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, out, _ = _run(capsys, "outline", "Projects", "--root", str(vault))
+
+    assert "full ≈" in out
+
+
+def test_map_says_how_many_docs_it_indexed(
+    vault: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    capsys.readouterr()
+    assert cli.main(["map", str(vault), "--full"]) == 0
+
+    assert (
+        "  docs: 8 indexed (dekko summary --docs)" in capsys.readouterr().out
+    )

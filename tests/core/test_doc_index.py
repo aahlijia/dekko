@@ -2,12 +2,15 @@
 
 from pathlib import Path
 
+from dekko.core import doc_edges
 from dekko.core.docs import (
     NOISE_NAMES,
     Candidate,
     DocIndex,
     DocSection,
+    build_doc_index,
     parse_doc,
+    parse_docs,
     resolve_docs,
 )
 from dekko.core.model import Field, FileMap, RawHeritage, Symbol
@@ -66,6 +69,44 @@ def test_headings_inside_fences_are_ignored() -> None:
     text = "# Real\n```python\n# not a heading\n```\n"
 
     assert [s.heading for s in _sections("a.md", text)] == ["Real"]
+
+
+def test_a_lone_dash_between_list_items_is_no_heading() -> None:
+    text = "- item\n-\n- other\n"
+
+    assert [s.level for s in _sections("a.md", text)] == [0]
+
+
+def test_a_setext_heading_joins_its_paragraph_lines() -> None:
+    text = "intro\n\nLine one\nLine two [b](b.md)\n===\nbody\n"
+
+    sections, groups = parse_doc("a.md", text)
+
+    assert [(s.heading, s.level, s.line) for s in sections] == [
+        ("a.md", 0, 1),
+        ("Line one Line two [b](b.md)", 1, 3),
+    ]
+    assert [[c.line for c in g] for g in groups] == [[], [4]]
+
+
+def test_a_blockquoted_heading_is_a_section() -> None:
+    text = "intro\n> ## Q\nbody\n"
+
+    assert [(s.heading, s.level, s.line) for s in _sections("a.md", text)][
+        1:
+    ] == [("Q", 2, 2)]
+
+
+def test_a_comment_in_a_blockquoted_fence_is_no_heading() -> None:
+    text = "# Top\n> ```rust\n> # hidden\n> ```\n"
+
+    assert [s.heading for s in _sections("a.md", text)] == ["Top"]
+
+
+def test_triple_backticks_closed_on_one_line_open_no_fence() -> None:
+    text = "```x```\n## H\n"
+
+    assert [s.heading for s in _sections("a.md", text)][1:] == ["H"]
 
 
 def test_front_matter_is_skipped() -> None:
@@ -224,6 +265,23 @@ def test_link_labels_are_kept() -> None:
     assert link.shape == "path"
 
 
+def test_a_link_wrapped_across_lines_is_read_from_its_tail() -> None:
+    text = "# S\nSee [Agent\nProfiles](./profiles.md) and [x](y.md).\n"
+
+    links = [(c.line, c.text, c.label) for c in _cands("a.md", text)]
+
+    assert (3, "./profiles.md", "") in links
+    assert (3, "y.md", "x") in links
+
+
+def test_a_closing_bracket_after_a_whole_link_is_no_tail() -> None:
+    text = "# S\n[a](b.md) then ](c.md)\n"
+
+    targets = {c.text for c in _cands("a.md", text) if c.kind == "link"}
+
+    assert targets == {"b.md"}
+
+
 def test_rst_links() -> None:
     text = "T\n=\n\nSee `the walker <src/walker.py>`_ now.\n"
 
@@ -264,6 +322,12 @@ def test_a_bare_extension_is_not_a_path() -> None:
     text = "# S\nFiles ending in `.h` or `.py` count.\n"
 
     assert _shapes("a.md", text) == set()
+
+
+def test_block_ids_are_read_at_a_line_end() -> None:
+    text = "# S\nA quote. ^quote-1\n^solo\nx^2 is math\nnot ^ a block\n"
+
+    assert doc_edges.block_anchors(text) == [(2, "^quote-1"), (3, "^solo")]
 
 
 # --- resolution -----------------------------------------------------------
@@ -309,7 +373,7 @@ def _repo(tmp_path: Path) -> list[FileMap]:
         FileMap(
             "src/pkg/walker.py",
             "python",
-            symbols=[_sym("src/pkg/walker.py", "discover", 5, 30)],
+            symbols=[_sym("src/pkg/walker.py", "discoverFiles", 5, 30)],
         ),
         FileMap(
             "src/pkg/index.py",
@@ -327,8 +391,8 @@ def _repo(tmp_path: Path) -> list[FileMap]:
             "python",
             symbols=[
                 _sym("src/pkg/other.py", "Config.save", 1, 5, "method"),
-                _sym("src/pkg/other.py", "render", 6, 8),
-                _sym("src/pkg/other.py", "render", 9, 12, suffix="#2"),
+                _sym("src/pkg/other.py", "renderRow", 6, 8),
+                _sym("src/pkg/other.py", "renderRow", 9, 12, suffix="#2"),
             ],
         ),
         FileMap("src/pkg/__init__.py", "python"),
@@ -381,20 +445,30 @@ def test_a_partial_path_matches_a_unique_suffix(tmp_path: Path) -> None:
 
 
 def test_qualified_names(tmp_path: Path) -> None:
-    text = "# S\n`MapIndex.load` and `pkg.walker.discover` and `pkg.index`\n"
+    text = (
+        "# S\n`MapIndex.load` and `pkg.walker.discoverFiles` and `pkg.index`\n"
+    )
 
     assert _links(_resolve(tmp_path, text)) == {
         ("MapIndex.load", "EXTRACTED", "src/pkg/index.py::MapIndex.load"),
-        ("pkg.walker.discover", "EXTRACTED", "src/pkg/walker.py::discover"),
+        (
+            "pkg.walker.discoverFiles",
+            "EXTRACTED",
+            "src/pkg/walker.py::discoverFiles",
+        ),
         ("pkg.index", "EXTRACTED", "src/pkg/index.py"),
     }
 
 
 def test_a_module_qualified_function(tmp_path: Path) -> None:
-    index = _resolve(tmp_path, "# S\n```\nwalker.discover(root)\n```\n")
+    index = _resolve(tmp_path, "# S\n```\nwalker.discoverFiles(root)\n```\n")
 
     assert _links(index) == {
-        ("walker.discover", "INFERRED", "src/pkg/walker.py::discover")
+        (
+            "walker.discoverFiles",
+            "INFERRED",
+            "src/pkg/walker.py::discoverFiles",
+        )
     }
 
 
@@ -410,17 +484,17 @@ def test_a_qualified_name_with_two_homes_is_ambiguous(tmp_path: Path) -> None:
 
 
 def test_an_overload_family_is_ambiguous(tmp_path: Path) -> None:
-    (link,) = _resolve(tmp_path, "# S\n`render`\n").links
+    (link,) = _resolve(tmp_path, "# S\n`renderRow`\n").links
 
     assert link.tier == "AMBIGUOUS"
     assert len(link.candidates) == 2
 
 
 def test_bare_names(tmp_path: Path) -> None:
-    text = "# S\n`discover` and `run` and `MapIndex` and `missing_name`\n"
+    text = "# S\n`discoverFiles` and `run` and `MapIndex` and `missing_name`\n"
 
     assert _links(_resolve(tmp_path, text)) == {
-        ("discover", "INFERRED", "src/pkg/walker.py::discover"),
+        ("discoverFiles", "INFERRED", "src/pkg/walker.py::discoverFiles"),
         ("MapIndex", "INFERRED", "src/pkg/index.py::MapIndex"),
     }
 
@@ -472,11 +546,128 @@ def test_unknown_and_non_code_targets_are_not_links(tmp_path: Path) -> None:
 
 
 def test_links_record_their_section(tmp_path: Path) -> None:
-    index = _resolve(tmp_path, "# A\n`discover`\n# B\n`MapIndex.load`\n")
+    index = _resolve(tmp_path, "# A\n`discoverFiles`\n# B\n`MapIndex.load`\n")
 
     assert [(link.section, link.line) for link in index.links] == [
         (0, 2),
         (1, 4),
+    ]
+
+
+def _resolve_with(tmp_path: Path, extra: list[Symbol], text: str) -> DocIndex:
+    """``_repo`` plus ``extra`` symbols, each in its own path's file."""
+    tmp_path.mkdir(exist_ok=True)
+    files = _repo(tmp_path)
+    by_path = {fm.path: fm for fm in files}
+    for sym in extra:
+        if sym.path not in by_path:
+            by_path[sym.path] = FileMap(sym.path, sym.language)
+            files.append(by_path[sym.path])
+        by_path[sym.path].symbols.append(sym)
+    sections, cands = parse_doc("docs/guide.md", text)
+    return resolve_docs(tmp_path, sections, cands, files, ["docs/guide.md"])
+
+
+def test_a_plain_word_binds_only_beside_its_file(tmp_path: Path) -> None:
+    word = [_sym("src/pkg/walker.py", "harvest", 31, 35)]
+
+    alone = _resolve_with(tmp_path / "a", word, "# S\n`harvest`\n")
+    named = _resolve_with(
+        tmp_path / "b", word, "# S\n`harvest` in `src/pkg/walker.py`\n"
+    )
+
+    assert alone.links == []
+    assert ("harvest", "INFERRED", "src/pkg/walker.py::harvest") in _links(
+        named
+    )
+
+
+def test_support_comes_from_the_section_not_the_doc(tmp_path: Path) -> None:
+    word = [_sym("src/pkg/walker.py", "harvest", 31, 35)]
+    text = "# A\n`src/pkg/walker.py`\n# B\n`harvest`\n"
+
+    index = _resolve_with(tmp_path, word, text)
+
+    assert [link.text for link in index.links] == ["src/pkg/walker.py"]
+
+
+def test_a_snake_member_needs_support_a_compound_one_does_not(
+    tmp_path: Path,
+) -> None:
+    extra = [
+        _sym("src/pkg/other.py", "Panel", 13, 19, "class"),
+        _sym("src/pkg/other.py", "Panel.tab_width", 14, 15, "method"),
+        _sym("src/pkg/other.py", "Panel.addHooks", 16, 17, "method"),
+    ]
+
+    index = _resolve_with(tmp_path, extra, "# S\n`tab_width` `addHooks`\n")
+
+    assert _links(index) == {
+        ("addHooks", "INFERRED", "src/pkg/other.py::Panel.addHooks")
+    }
+
+
+def test_a_private_variable_needs_support(tmp_path: Path) -> None:
+    hidden = _sym("src/pkg/other.py", "hiddenLimit", 13, 13, "variable")
+    shared = _sym("src/pkg/other.py", "sharedLimit", 14, 14, "variable")
+    shared.exported = True
+
+    index = _resolve_with(
+        tmp_path, [hidden, shared], "# S\n`hiddenLimit` `sharedLimit`\n"
+    )
+
+    assert _links(index) == {
+        ("sharedLimit", "INFERRED", "src/pkg/other.py::sharedLimit")
+    }
+
+
+def test_a_standard_type_name_needs_support(tmp_path: Path) -> None:
+    result = [_sym("src/pkg/other.py", "Result", 13, 14, "class")]
+
+    alone = _resolve_with(tmp_path / "a", result, "# S\n`Result`\n")
+    named = _resolve_with(
+        tmp_path / "b", result, "# S\n`Result` from `src/pkg/other.py`\n"
+    )
+
+    assert alone.links == []
+    assert ("Result", "INFERRED", "src/pkg/other.py::Result") in _links(named)
+
+
+def test_a_class_and_its_constructors_are_one_home(tmp_path: Path) -> None:
+    extra = [
+        _sym("src/pkg/Shelf.java", "Shelf", 1, 20, "class"),
+        _sym("src/pkg/Shelf.java", "Shelf.Shelf", 2, 4, "method"),
+        _sym("src/pkg/Shelf.java", "Shelf.Shelf", 5, 8, "method", "#2"),
+    ]
+
+    index = _resolve_with(tmp_path, extra, "# S\n`Shelf`\n")
+
+    assert _links(index) == {
+        ("Shelf", "INFERRED", "src/pkg/Shelf.java::Shelf")
+    }
+
+
+def test_a_free_home_does_not_narrow_past_rivals(tmp_path: Path) -> None:
+    extra = [
+        _sym("src/pkg/other.py", "fetchRows", 13, 14),
+        _sym("src/pkg/walker.py", "fetchRows", 31, 31, "variable"),
+    ]
+
+    (link,) = _resolve_with(tmp_path, extra, "# S\n`fetchRows`\n").links
+
+    assert link.tier == "AMBIGUOUS"
+    assert len(link.candidates) == 2
+
+
+def test_a_bare_name_sorts_after_a_path_on_its_line(tmp_path: Path) -> None:
+    text = "# A\n`discoverFiles` `src/pkg/index.py`\n# B\n`MapIndex.load`\n"
+
+    index = _resolve(tmp_path, text)
+
+    assert [(link.section, link.text) for link in index.links] == [
+        (0, "src/pkg/index.py"),
+        (0, "discoverFiles"),
+        (1, "MapIndex.load"),
     ]
 
 
@@ -789,24 +980,65 @@ def test_an_extensionless_link_is_a_site_route(tmp_path: Path) -> None:
     assert index.dangling == []
 
 
-def test_a_member_of_a_type_named_in_two_places_is_inferred(
-    tmp_path: Path,
-) -> None:
+def _two_interpreters(tmp_path: Path, inherits: bool) -> DocIndex:
+    """Two ``Interpreter`` types; only the first defines ``resize``."""
     files = _repo(tmp_path)
     files[2].symbols += [
         _sym("src/pkg/other.py", "Interpreter", 13, 18, "class"),
         _sym("src/pkg/other.py", "Interpreter.resize", 14, 15, "method"),
     ]
-    files[0].symbols.append(
-        _sym("src/pkg/walker.py", "Interpreter", 31, 39, "class")
-    )
+    other = _sym("src/pkg/walker.py", "Interpreter", 31, 39, "class")
+    files[0].symbols.append(other)
+    if inherits:
+        files[0].heritage.append(
+            RawHeritage(
+                subtype_id=other.id,
+                path="src/pkg/walker.py",
+                text="Base",
+                name="Base",
+            )
+        )
     sections, cands = parse_doc("a.md", "# S\n`Interpreter.resize`\n")
+    return resolve_docs(tmp_path, sections, cands, files, ["a.md"])
 
-    index = resolve_docs(tmp_path, sections, cands, files, ["a.md"])
+
+def test_a_member_of_a_type_named_in_two_places_is_inferred(
+    tmp_path: Path,
+) -> None:
+    index = _two_interpreters(tmp_path, inherits=True)
 
     assert [(x.text, x.tier) for x in index.links] == [
         ("Interpreter.resize", "INFERRED")
     ]
+
+
+def test_a_namesake_type_that_cannot_inherit_keeps_it_extracted(
+    tmp_path: Path,
+) -> None:
+    index = _two_interpreters(tmp_path, inherits=False)
+
+    assert [(x.text, x.tier) for x in index.links] == [
+        ("Interpreter.resize", "EXTRACTED")
+    ]
+
+
+def test_a_python_subpackage_import_name_is_inferred(tmp_path: Path) -> None:
+    files = _repo(tmp_path)
+    for rel in ("top/__init__.py", "top/sub/__init__.py", "top/sub/mod.py"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("x = 1\n")
+        files.append(FileMap(rel, "python"))
+    files[-1].symbols.append(_sym("top/sub/mod.py", "fold_rows", 1, 1))
+    text = "# S\n`sub.mod.fold_rows` `top.sub.mod.fold_rows` `mod.fold_rows`\n"
+    sections, cands = parse_doc("a.md", text)
+
+    index = resolve_docs(tmp_path, sections, cands, files, ["a.md"])
+
+    assert {(x.text, x.tier) for x in index.links} == {
+        ("sub.mod.fold_rows", "INFERRED"),
+        ("top.sub.mod.fold_rows", "EXTRACTED"),
+        ("mod.fold_rows", "EXTRACTED"),
+    }
 
 
 def test_line_checks_need_an_exact_link_or_inline_path(tmp_path: Path) -> None:
@@ -898,8 +1130,8 @@ def test_a_one_word_module_head_in_a_code_block_is_inferred(
     tmp_path: Path,
 ) -> None:
     text = (
-        "# S\n```python\nvalue = walker.discover(root)\n```\n"
-        "`walker.discover`\n"
+        "# S\n```python\nvalue = walker.discoverFiles(root)\n```\n"
+        "`walker.discoverFiles`\n"
     )
 
     index = _resolve(tmp_path, text)
@@ -936,3 +1168,195 @@ def test_a_line_in_a_code_block_links_the_file_only(tmp_path: Path) -> None:
     (link,) = _resolve(tmp_path, text).links
 
     assert (link.target, link.target_line) == ("src/pkg/index.py", None)
+
+
+def _root_doc_dangling(
+    tmp_path: Path, text: str, files: list[FileMap] | None = None
+) -> set[tuple[str, str, str | None]]:
+    (tmp_path / "README.md").write_text(text)
+    return _dangling(build_doc_index(tmp_path, ["README.md"], files or []))
+
+
+def test_a_written_out_link_to_no_file_dangles(tmp_path: Path) -> None:
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "logo.png").write_bytes(b"")
+    text = (
+        "# Home\n"
+        "[a](NOPE.md) [b](./NOPE.md) [c](./guide/x.md)\n"
+        "![i](./assets/none.png)\n"
+        '[t](missing.md "title")\n\n'
+        "[zz]: ch88.md\n"
+    )
+
+    assert _root_doc_dangling(tmp_path, text) == {
+        ("NOPE.md", "missing", None),
+        ("./NOPE.md", "missing", None),
+        ("./guide/x.md", "missing", None),
+        ("./assets/none.png", "missing", None),
+        ("missing.md", "missing", None),
+        ("ch88.md", "missing", None),
+    }
+
+
+def test_links_a_source_checkout_cannot_hold_never_dangle(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "media").mkdir()
+    (tmp_path / "media" / "pic.png").write_bytes(b"")
+    text = (
+        "# Home\n"
+        "[o](../outside/x.md) [p](ch99.html) [q](./pretty-page)\n"
+        "![v](pic.png) and a note[^1]\n\n"
+        "[^1]: See.\n"
+    )
+
+    assert _root_doc_dangling(tmp_path, text) == set()
+
+
+def test_a_dot_dir_span_beside_other_kinds_stays_silent(
+    tmp_path: Path,
+) -> None:
+    files = [FileMap(".github/x/main.go", "go")]
+    text = "# Home\nRun `.github/x/check.js` first.\n"
+
+    assert _root_doc_dangling(tmp_path, text, files) == set()
+
+
+def test_a_symbol_id_names_that_symbol(tmp_path: Path) -> None:
+    text = (
+        "# S\n`src/pkg/index.py::MapIndex.load` "
+        "`src/pkg/other.py::renderRow#2`\n"
+    )
+
+    index = _resolve(tmp_path, text)
+
+    assert {(x.tier, x.target) for x in index.links} == {
+        ("EXTRACTED", "src/pkg/index.py::MapIndex.load"),
+        ("EXTRACTED", "src/pkg/other.py::renderRow#2"),
+    }
+
+
+def test_a_symbol_id_with_an_unknown_overload_is_ambiguous(
+    tmp_path: Path,
+) -> None:
+    text = "# S\n`src/pkg/other.py::renderRow#3`\n"
+
+    (link,) = _resolve(tmp_path, text).links
+
+    assert link.tier == "AMBIGUOUS"
+    assert len(link.candidates) == 2
+
+
+def test_a_symbol_id_with_an_unknown_member_dangles(tmp_path: Path) -> None:
+    index = _resolve(tmp_path, "# S\n`src/pkg/index.py::MapIndex.gone`\n")
+
+    assert index.links == []
+    assert _dangling(index) == {
+        ("src/pkg/index.py::MapIndex.gone", "no-member", None)
+    }
+
+
+def test_a_symbol_id_in_an_unmapped_file_reads_as_its_path(
+    tmp_path: Path,
+) -> None:
+    index = _resolve(tmp_path, "# S\n`src/pkg/gone.py::helper`\n")
+
+    assert index.links == []
+    assert _dangling(index) == {("src/pkg/gone.py", "missing", None)}
+
+
+def test_a_rust_path_is_not_a_symbol_id() -> None:
+    assert _shapes("a.md", "`std::fs::read`") == {
+        ("std::fs::read", "span", "qualified")
+    }
+
+
+def _go_repo(tmp_path: Path, *folders: str) -> list[FileMap]:
+    """``_repo`` plus a Go package per folder; the first folder's
+    ``b.go`` defines ``Generate``."""
+    files = _repo(tmp_path)
+    for folder in folders:
+        for name in ("a.go", "b.go"):
+            rel = f"{folder}/{name}"
+            (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / rel).write_text("package slug\n")
+            files.append(FileMap(rel, "go"))
+    home = f"{folders[0]}/b.go"
+    gen = _sym(home, "Generate", 1, 1)
+    gen.language = "go"
+    next(fm for fm in files if fm.path == home).symbols.append(gen)
+    return files
+
+
+def test_a_go_package_qualified_name_is_extracted(tmp_path: Path) -> None:
+    files = _go_repo(tmp_path, "pkg/slug")
+
+    index = _resolve_in(files, tmp_path, "# S\n`slug.Generate`\n")
+
+    assert _links(index) == {
+        ("slug.Generate", "EXTRACTED", "pkg/slug/b.go::Generate")
+    }
+
+
+def test_a_go_package_name_in_a_code_block_is_inferred(
+    tmp_path: Path,
+) -> None:
+    files = _go_repo(tmp_path, "pkg/slug")
+    text = "# S\n```go\nslug.Generate(title)\n```\n"
+
+    index = _resolve_in(files, tmp_path, text)
+
+    assert _links(index) == {
+        ("slug.Generate", "INFERRED", "pkg/slug/b.go::Generate")
+    }
+
+
+def test_two_go_packages_of_one_name_are_inferred(tmp_path: Path) -> None:
+    files = _go_repo(tmp_path, "pkg/slug", "internal/slug")
+
+    index = _resolve_in(files, tmp_path, "# S\n`slug.Generate`\n")
+
+    assert _links(index) == {
+        ("slug.Generate", "INFERRED", "pkg/slug/b.go::Generate")
+    }
+
+
+# --- path prefilter -------------------------------------------------------
+
+
+def test_a_word_ending_in_a_period_is_still_scanned_for_a_path() -> None:
+    found = {
+        c.text for c in _cands("a.md", "Edit main.py. Then src/app. Done.\n")
+    }
+
+    assert found == {"main.py", "src/app"}
+
+
+def test_urls_and_addresses_are_still_dropped_before_the_path_scan() -> None:
+    text = "Mail ops@example.com or see https://x.io/a.py and lib/b.py\n"
+
+    assert {c.text for c in _cands("a.md", text)} == {"lib/b.py"}
+
+
+# --- per-doc parse reuse ----------------------------------------------
+
+
+def test_parse_docs_reuses_an_unchanged_doc_and_reparses_an_edit(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "a.md").write_text("# A\n`main.py`\n")
+    (tmp_path / "b.md").write_bytes(b'# B\r\n<a id="top"></a>\r\nx ^blk\r\n')
+    first = parse_docs(tmp_path, ["a.md", "b.md", "gone.md"], {})
+    (tmp_path / "a.md").write_text("# A\n`other.py`\n")
+
+    second = parse_docs(tmp_path, ["a.md", "b.md"], first)
+
+    assert list(first) == ["a.md", "b.md"]
+    assert second["b.md"] is first["b.md"]
+    assert second["a.md"].groups[0][0].text == "other.py"
+    text = (tmp_path / "b.md").read_text()
+    assert first["b.md"].anchor_ids == [
+        *doc_edges.html_anchors(text),
+        *doc_edges.block_anchors(text),
+    ]
+    assert first["b.md"].anchor_ids[0] == (2, "top")

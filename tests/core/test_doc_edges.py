@@ -90,6 +90,27 @@ def test_wikilink_forms() -> None:
     }
 
 
+def test_an_escaped_pipe_in_a_table_still_splits_the_alias() -> None:
+    text = "# Note\n| [[Topic\\|topic]] | [[Topic#Setup\\|setup]] |\n"
+
+    assert _links("note.md", text) == {
+        ("Topic", "wiki", "", "topic"),
+        ("Topic", "wiki", "Setup", "setup"),
+    }
+
+
+def test_a_bracketed_markdown_link_text_is_not_a_wikilink() -> None:
+    text = "# Note\nsee [[link]](https://example.com) here\n"
+
+    assert not {c for c in _cands("note.md", text) if c.kind == "wiki"}
+
+
+def test_a_wikilink_before_plain_parentheses_stays_a_wikilink() -> None:
+    text = "# Note\nturn on [[Security]](2FA)\n"
+
+    assert ("Security", "wiki", "", "") in _links("note.md", text)
+
+
 def test_wikilinks_inside_code_are_ignored() -> None:
     text = (
         "# Note\n"
@@ -222,7 +243,13 @@ def test_wikilinks_resolve_by_path_stem_and_heading() -> None:
         ("Home.md", "a/index.md|b/index.md", "", "AMBIGUOUS"),
         ("Projects/Alpha.md", "Home.md", "", "EXTRACTED"),
         ("Beta.md", "Projects/Alpha.md", "Goals", "EXTRACTED"),
+        # A link whose heading is gone still reaches its note.
+        ("Beta.md", "Projects/Alpha.md", "", "EXTRACTED"),
         ("Orphan.md", "Home.md", "", "EXTRACTED"),
+        ("Wikiforms.md", "Beta.md", "", "EXTRACTED"),
+        ("Wikiforms.md", "Projects/Alpha.md", "Goals", "EXTRACTED"),
+        ("Wikiforms.md", "diagram.md", "Diagram", "EXTRACTED"),
+        ("Wikiforms.md", "diagram.md", "", "EXTRACTED"),
     }
 
 
@@ -230,7 +257,54 @@ def test_broken_wikilinks_and_headings_dangle() -> None:
     assert _dangling(_index("docvault")) == {
         ("Home.md", "Missing Note", "missing"),
         ("Beta.md", "Projects/Alpha#Nope", "no-heading"),
+        ("Wikiforms.md", "#Nowhere", "no-heading"),
+        ("Wikiforms.md", "diagram#^gone", "no-heading"),
     }
+
+
+def _vault(tmp_path: Path, files: dict[str, str]) -> DocIndex:
+    for rel, text in files.items():
+        (tmp_path / rel).write_text(text)
+    return build_doc_index(tmp_path, sorted(files), [])
+
+
+def test_a_heading_only_wikilink_targets_its_own_note(tmp_path: Path) -> None:
+    index = _vault(
+        tmp_path, {"n.md": "# Top\n[[#Usage]] [[#nope]]\n## Usage\n"}
+    )
+
+    assert not index.edges
+    assert _dangling(index) == {("n.md", "#nope", "no-heading")}
+
+
+def test_a_block_id_anchors_to_the_section_holding_it(tmp_path: Path) -> None:
+    index = _vault(
+        tmp_path,
+        {
+            "n.md": "# N\n![[a#^quote]] [[a#^gone]]\n",
+            "a.md": "# A\n## Cited\nA line worth quoting. ^quote\n",
+        },
+    )
+
+    assert _edges(index) == {
+        ("n.md", "a.md", "Cited", "EXTRACTED"),
+        ("n.md", "a.md", "", "EXTRACTED"),
+    }
+    assert _dangling(index) == {("n.md", "a#^gone", "no-heading")}
+
+
+def test_a_wikilink_heading_path_lands_on_its_last_heading(
+    tmp_path: Path,
+) -> None:
+    index = _vault(
+        tmp_path,
+        {
+            "n.md": "# N\n[[a#Top#Sub]]\n",
+            "a.md": "# Top\n## Sub\nx\n",
+        },
+    )
+
+    assert _edges(index) == {("n.md", "a.md", "Sub", "EXTRACTED")}
 
 
 def test_doc_links_and_routes_resolve_with_their_headings() -> None:
@@ -252,6 +326,7 @@ def test_doc_links_and_routes_resolve_with_their_headings() -> None:
             "Example",
             "EXTRACTED",
         ),
+        ("docs/guide/setup.md", "docs/features/rules.mdx", "", "EXTRACTED"),
     }
 
 
@@ -275,7 +350,7 @@ def test_broken_doc_links_routes_and_anchors_dangle() -> None:
     }
 
 
-def test_a_route_two_roots_hold_resolves_to_nothing(tmp_path: Path) -> None:
+def test_a_route_two_roots_hold_is_ambiguous(tmp_path: Path) -> None:
     for top in ("docs", "site"):
         (tmp_path / top / "guide").mkdir(parents=True)
         (tmp_path / top / "guide" / "start.md").write_text("# Start\n")
@@ -284,8 +359,52 @@ def test_a_route_two_roots_hold_resolves_to_nothing(tmp_path: Path) -> None:
 
     index = build_doc_index(tmp_path, docs, [])
 
-    assert not index.edges
+    assert _edges(index) == {
+        (
+            "README.md",
+            "docs/guide/start.md|site/guide/start.md",
+            "",
+            "AMBIGUOUS",
+        )
+    }
     assert not index.dangling
+
+
+def test_a_route_two_homes_hold_goes_to_the_one_in_its_folder(
+    tmp_path: Path,
+) -> None:
+    index = _tree(
+        tmp_path,
+        {
+            "docs/sdk/overview.mdx": '# O\n<Card href="/sdk/examples">\n',
+            "docs/sdk/examples.mdx": "# Examples\n",
+            "sdk/examples/README.md": "# Examples\n",
+        },
+    )
+
+    assert _edges(index) == {
+        ("docs/sdk/overview.mdx", "docs/sdk/examples.mdx", "", "INFERRED")
+    }
+
+
+def test_a_route_two_page_forms_hold_is_ambiguous(tmp_path: Path) -> None:
+    index = _tree(
+        tmp_path,
+        {
+            "guide/README.md": "# G\n[s](/guide/start)\n",
+            "guide/start.md": "# Start\n",
+            "guide/start/index.md": "# Start\n",
+        },
+    )
+
+    assert _edges(index) == {
+        (
+            "guide/README.md",
+            "guide/start.md|guide/start/index.md",
+            "",
+            "AMBIGUOUS",
+        )
+    }
 
 
 def test_a_one_segment_route_never_dangles(tmp_path: Path) -> None:
@@ -327,6 +446,108 @@ def test_a_stem_shared_by_more_than_five_docs_is_dropped(
     assert not index.dangling
 
 
+def _tree(tmp_path: Path, files: dict[str, str]) -> DocIndex:
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text)
+    return build_doc_index(tmp_path, sorted(files), [])
+
+
+def test_a_tied_wikilink_goes_to_the_copy_beside_it(tmp_path: Path) -> None:
+    index = _tree(
+        tmp_path,
+        {
+            "fr/Plugins/Home.md": (
+                "# H\n[[Search]]\n[[Search#Options]]\n[[Search#Gone]]\n"
+            ),
+            "en/Plugins/Search.md": "# Search\n## Options\n",
+            "fr/Plugins/Search.md": "# Search\n## Options\n",
+        },
+    )
+
+    assert _edges(index) == {
+        ("fr/Plugins/Home.md", "fr/Plugins/Search.md", "", "INFERRED"),
+        ("fr/Plugins/Home.md", "fr/Plugins/Search.md", "Options", "INFERRED"),
+    }
+    assert all(not e.candidates for e in index.edges)
+    assert _dangling(index) == {
+        ("fr/Plugins/Home.md", "Search#Gone", "no-heading")
+    }
+
+
+def test_a_tie_at_equal_depth_stays_ambiguous(tmp_path: Path) -> None:
+    files = {
+        "fr/Edit/Tags.md": "# Tags\n",
+        "fr/Plugins/Tags.md": "# Tags\n",
+        "fr/Note.md": "# N\n[[Tags]]\n",
+        "fr/Plugins/Home.md": "# H\n[[Tags]]\n",
+    }
+
+    edges = _edges(_tree(tmp_path, files))
+
+    assert edges == {
+        ("fr/Note.md", "fr/Edit/Tags.md|fr/Plugins/Tags.md", "", "AMBIGUOUS"),
+        ("fr/Plugins/Home.md", "fr/Plugins/Tags.md", "", "INFERRED"),
+    }
+
+
+def test_a_pick_among_more_than_five_homes_is_kept(tmp_path: Path) -> None:
+    files = {f"many/{x}/Same.md": "# Same\n" for x in "abcdef"}
+    files["many/a/Index.md"] = "# I\n[[Same]]\n"
+    files["Root.md"] = "# R\n[[Same]]\n"
+
+    index = _tree(tmp_path, files)
+
+    assert _edges(index) == {
+        ("many/a/Index.md", "many/a/Same.md", "", "INFERRED")
+    }
+    assert not index.dangling
+
+
+def test_a_tied_path_wikilink_goes_to_the_nearest(tmp_path: Path) -> None:
+    index = _tree(
+        tmp_path,
+        {
+            "fr/Notes/Home.md": "# H\n[[Plugins/Search]]\n",
+            "en/Plugins/Search.md": "# S\n",
+            "fr/Plugins/Search.md": "# S\n",
+        },
+    )
+
+    assert _edges(index) == {
+        ("fr/Notes/Home.md", "fr/Plugins/Search.md", "", "INFERRED")
+    }
+
+
+def test_a_bare_wikilink_to_its_own_name_means_the_other_page(
+    tmp_path: Path,
+) -> None:
+    index = _tree(
+        tmp_path,
+        {
+            "sk/Edit/Tags.md": "# Tags\n[[Tags]]\n[[Tags#Usage]]\n## Usage\n",
+            "sk/Plugins/Tags.md": "# Tags\n",
+        },
+    )
+
+    assert _edges(index) == {
+        ("sk/Edit/Tags.md", "sk/Plugins/Tags.md", "", "INFERRED"),
+        ("sk/Edit/Tags.md", "sk/Edit/Tags.md", "Usage", "INFERRED"),
+    }
+
+
+def test_a_self_link_with_no_rival_nearby_stays_a_tie(tmp_path: Path) -> None:
+    index = _tree(
+        tmp_path,
+        {
+            "sk/Tags.md": "# Tags\n[[Tags]]\n",
+            "en/Tags.md": "# Tags\n",
+        },
+    )
+
+    assert _edges(index) == {("sk/Tags.md", "sk/Tags.md", "", "INFERRED")}
+
+
 def test_an_embedded_image_is_not_a_doc_link(tmp_path: Path) -> None:
     (tmp_path / "Home.md").write_text("# H\n![[chart.png]]\n")
 
@@ -359,7 +580,9 @@ def test_a_missing_heading_reads_as_such() -> None:
     assert why_text("no-heading", None) == "no such heading"
 
 
-def test_a_test_doc_never_reports_a_broken_doc_link(tmp_path: Path) -> None:
+def test_a_test_doc_keeps_its_links_but_reports_none_broken(
+    tmp_path: Path,
+) -> None:
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests" / "a.md").write_text(
         "# A\n[b](b.md#nope) [c](#gone)\n"
@@ -369,7 +592,85 @@ def test_a_test_doc_never_reports_a_broken_doc_link(tmp_path: Path) -> None:
     index = build_doc_index(tmp_path, ["tests/a.md", "tests/b.md"], [])
 
     assert not index.dangling
-    assert [e.target for e in index.edges] == []
+    assert [e.target for e in index.edges] == ["tests/b.md"]
+
+
+def _site(tmp_path: Path, files: dict[str, str]) -> DocIndex:
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text)
+    return build_doc_index(tmp_path, sorted(files), [])
+
+
+def test_a_rendered_page_link_reaches_its_source_doc(tmp_path: Path) -> None:
+    index = _site(
+        tmp_path,
+        {
+            "n.md": "# N\n[a](b.html#x) [i](sub/index.html)\n",
+            "b.md": "# B\n## X\n",
+            "sub/README.md": "# Sub\n",
+        },
+    )
+
+    assert _edges(index) == {
+        ("n.md", "b.md", "X", "EXTRACTED"),
+        ("n.md", "sub/README.md", "", "EXTRACTED"),
+    }
+    assert not index.dangling
+
+
+def test_an_extensionless_link_reaches_its_page(tmp_path: Path) -> None:
+    index = _site(
+        tmp_path,
+        {
+            "n.md": "# N\n[p](./b) [f](./dir)\n",
+            "b.md": "# B\n",
+            "dir/README.md": "# Dir\n",
+        },
+    )
+
+    assert _edges(index) == {
+        ("n.md", "b.md", "", "EXTRACTED"),
+        ("n.md", "dir/README.md", "", "EXTRACTED"),
+    }
+
+
+def test_a_rendered_page_with_no_source_is_not_missing(
+    tmp_path: Path,
+) -> None:
+    index = _site(
+        tmp_path,
+        {
+            "n.md": "# N\n[n](nope.html) [s](sub/nope.htm)\n",
+            "sub/a.md": "# A\n",
+        },
+    )
+
+    assert not index.edges
+    assert not index.dangling
+
+
+def test_a_link_to_a_gone_heading_keeps_its_file_edge(tmp_path: Path) -> None:
+    index = _site(tmp_path, {"n.md": "# N\n[a](b.md#gone)\n", "b.md": "# B\n"})
+
+    (edge,) = index.edges
+    assert (edge.target, edge.target_section, edge.text, edge.tier) == (
+        "b.md",
+        None,
+        "b.md",
+        "EXTRACTED",
+    )
+    assert _dangling(index) == {("n.md", "b.md#gone", "no-heading")}
+
+
+def test_a_wrapped_link_is_an_edge_from_its_second_line(
+    tmp_path: Path,
+) -> None:
+    index = _site(
+        tmp_path, {"n.md": "# N\nsee [A\nB](c.md)\n", "c.md": "# C\n"}
+    )
+
+    assert [(e.line, e.target) for e in index.edges] == [(3, "c.md")]
 
 
 def test_a_route_to_a_repo_folder_is_not_missing(tmp_path: Path) -> None:
@@ -396,6 +697,8 @@ def test_anchors_a_browser_resolves_never_dangle(tmp_path: Path) -> None:
         '# Other\n\n<h2 id="html-id">Raw HTML</h2>\n\n'
         "## See [the guide](docs/guide.md) here\n"
     )
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "guide.md").write_text("# Guide\n")
 
     index = build_doc_index(tmp_path, ["README.md", "other.md"], [])
 
@@ -597,3 +900,67 @@ def test_a_slug_answers_only_under_its_own_root(tmp_path: Path) -> None:
     index = build_doc_index(tmp_path, ["blog/post.md", "docs/intro.md"], [])
 
     assert index.edges == []
+
+
+def test_a_kramdown_heading_id_is_read_with_or_without_a_space(
+    tmp_path: Path,
+) -> None:
+    index = _site(
+        tmp_path,
+        {
+            "n.md": "# N\n[a](b.md#x) [b](b.md#t-x) [c](b.md#y)\n",
+            "b.md": "# B\n## T {:#x}\n## U {: #y}\n",
+        },
+    )
+
+    assert {(s.heading, s.anchor) for s in index.sections} >= {
+        ("T", "x"),
+        ("U", "y"),
+    }
+    assert _edges(index) == {
+        ("n.md", "b.md", "T", "EXTRACTED"),
+        ("n.md", "b.md", "U", "EXTRACTED"),
+    }
+    assert not index.dangling
+
+
+def test_an_underscore_anchor_reaches_its_dashed_heading(
+    tmp_path: Path,
+) -> None:
+    index = _site(
+        tmp_path,
+        {
+            "n.md": "# N\n[s](b.md#use_nightly_snapshots)\n",
+            "b.md": "# B\n## Use Nightly Snapshots\n",
+        },
+    )
+
+    assert _edges(index) == {
+        ("n.md", "b.md", "Use Nightly Snapshots", "EXTRACTED"),
+    }
+    assert not index.dangling
+
+
+def test_repeated_headings_keep_their_numbers_beside_loose_anchors(
+    tmp_path: Path,
+) -> None:
+    index = _site(
+        tmp_path,
+        {
+            "n.md": "# N\n[one](b.md#a) [two](b.md#a-1)\n",
+            "b.md": "# B\n## A\n## A\n",
+        },
+    )
+
+    lines = {index.sections[e.target_section].line for e in index.edges}
+    assert lines == {2, 3}
+
+
+def test_a_link_reaches_a_blockquoted_heading(tmp_path: Path) -> None:
+    index = _site(
+        tmp_path,
+        {"n.md": "# N\n[q](b.md#q)\n", "b.md": "# B\n> ## Q\n"},
+    )
+
+    assert _edges(index) == {("n.md", "b.md", "Q", "EXTRACTED")}
+    assert not index.dangling

@@ -112,6 +112,63 @@ def test_a_doc_only_edit_is_not_an_unchanged_map_run(
     assert _freshness(root).fresh
 
 
+def _map_doc(root: Path) -> dict:
+    """``map.json`` without what differs between two builds of a tree."""
+    doc = json.loads((root / ".dekko" / "map.json").read_text())
+    doc.pop("generated_at")
+    for key in ("stat", "doc_stat"):
+        doc["provenance"].pop(key)
+    return doc
+
+
+def test_a_doc_only_edit_rewrites_only_the_doc_half(
+    make_mapped_repo: RepoFactory, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = make_mapped_repo(SOURCES)
+    page = root / ".dekko" / "MAP.md"
+    before = page.stat().st_mtime_ns
+    _bump(root / "README.md", "# App\n\nSee `run_app` and [g](GUIDE.md).\n")
+    (root / "GUIDE.md").write_text("# Guide\n\nAlso `run_app`.\n")
+
+    assert cli.main(["map", str(root)]) == 0
+
+    out = capsys.readouterr().out
+    assert "wrote map.json" in out and "MAP.md" not in out
+    assert page.stat().st_mtime_ns == before
+    assert _freshness(root).fresh
+    refreshed = _map_doc(root)
+    assert cli.main(["map", str(root), "--full", "--quiet"]) == 0
+    assert refreshed == _map_doc(root)
+
+
+def test_a_doc_edit_aimed_elsewhere_renders_in_full(
+    make_mapped_repo: RepoFactory, tmp_path: Path
+) -> None:
+    root = make_mapped_repo(SOURCES)
+    _bump(root / "README.md", "# App\n\nNow `run_app` and more.\n")
+    out = tmp_path / "elsewhere"
+    out.mkdir()
+
+    assert cli.main(["map", str(root), "--quiet", "--output", str(out)]) == 0
+
+    assert (out / "MAP.md").exists() and (out / "map.json").exists()
+
+
+def test_doc_parses_are_kept_beside_the_map_they_feed(
+    make_mapped_repo: RepoFactory, tmp_path: Path
+) -> None:
+    root = make_mapped_repo(SOURCES)
+    out = tmp_path / "elsewhere"
+    out.mkdir()
+    (root / ".dekko" / "parsed-docs.json").unlink()
+    _bump(root / "README.md", "# App\n\nNow `run_app` again.\n")
+
+    assert cli.main(["map", str(root), "--quiet", "--output", str(out)]) == 0
+
+    assert (out / "parsed-docs.json").exists()
+    assert not (root / ".dekko" / "parsed-docs.json").exists()
+
+
 def test_freshness_lists_the_repo_files_once(
     make_mapped_repo: RepoFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
