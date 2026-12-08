@@ -1,8 +1,10 @@
 """What a JS/TS call with a receiver can and can't reach.
 
 ``entry.isDirectory()`` on a loop variable tied two unrelated top-level
-``isDirectory`` functions, and ``(x as Blob).text()`` and
-``res.text()`` landed on the repo's one ``text`` method.
+``isDirectory`` functions; ``(x as Blob).text()`` and ``res.text()``
+landed on the repo's one ``text`` method; and an aliased npm import
+whose specifier ended in ``auth.js`` reached a method in the repo's
+``auth.ts``.
 """
 
 from pathlib import Path
@@ -199,3 +201,24 @@ def test_body_readers_are_built_ins(tmp_path: Path) -> None:
     assert _callees(g, "src/xaa.ts::get") == {"src/cursor.ts::Cursor.text"}
     edge = next(e for e in g.edges if e.caller == "src/xaa.ts::get")
     assert edge.lines == [5]
+
+
+def test_an_npm_alias_never_reaches_a_same_stem_repo_file(
+    tmp_path: Path,
+) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            "src/auth.ts": (
+                "import { zzRefresh as sdkRefresh } from"
+                " '@vendor/sdk/client/auth.js'\n"
+                "export class Prov {\n"
+                "  async zzRefresh(): Promise<void> {}\n"
+                "  async doRefresh(): Promise<void> {\n"
+                "    await sdkRefresh('x')\n"
+                "  }\n"
+                "}\n"
+            ),
+        },
+    )
+    assert _callees(g, "src/auth.ts::Prov.doRefresh") == set()

@@ -12015,7 +12015,10 @@ def _alias_candidates(
         # same-named file behind a tsconfig alias.
         return origins
     imp = file_imports.get(call.name)
-    if imp is None:
+    if imp is None or isinstance(imp, _JsOutsideImport):
+        # An npm package's binding names nothing in the repo, though its
+        # specifier's last file (``sdk/client/auth.js``) shares a stem
+        # with a repo file (``auth.ts``).
         return origins
     original = alias_original_name(imp.source)
     found = [

@@ -22,6 +22,15 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
 - **`diff`, `affected` and `workset` say how long a slow stale-map
   regen took**, as the read commands already did (`note: the stale map
   took N s to regenerate`).
+- **An aliased npm import no longer reaches a repo method of its
+  original name.** `import { refreshAuthorization as
+  sdkRefreshAuthorization } from "@modelcontextprotocol/sdk/client/auth.js"`
+  reached `ClaudeAuthProvider.refreshAuthorization` because the
+  specifier's last file and the repo's `auth.ts` share a stem. A
+  binding from outside the repo now names nothing in it, for calls and
+  for value references (`context as otelContext` from
+  `@opentelemetry/api` no longer references the repo's `context`). On
+  claude-code that drops 1 wrong call site and 12 wrong references.
 - **A parenthesized cast types its JS/TS receiver, and `Response`
   bodies are built-ins.** `(proc.stdout as unknown as Blob).text()` is
   read as a `Blob` call, and `.text()`, `.json()`, `.arrayBuffer()` and
