@@ -2136,6 +2136,10 @@ under it, each with the docs it links to; a header line counts those.
 Links between docs inside the folder are its own structure and are
 left out. `--json` puts the link rows under `linked_from`.
 
+`query symbol`, `callers`, `callees` (and `trace`, `workset`,
+`context`) on an indexed doc path say it is a doc and name `query
+refs` and `query docs`, rather than listing unrelated symbols; exit 3.
+
 Every match has a tier:
 
 | Tier | What matched |
@@ -2206,7 +2210,8 @@ about 5,000 tokens by default; the footer then says `raise --budget`.
 - `--limit N` lists at most N references; `--limit 0` prints only the
   header and footer.
 - `--kind KIND[,KIND...]` keeps only some reasons: `missing`,
-  `no-heading`, `no-member`, `past-end`, `moved`. The header, JSON and
+  `no-heading`, `no-member`, `past-end`, `moved` (or `heading`,
+  `anchor` and `member`, as the rows say them). The header, JSON and
   exit code then describe only those, so `docs --stale --kind missing`
   gates CI on broken paths alone.
 

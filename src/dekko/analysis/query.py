@@ -16,6 +16,7 @@ import json
 from collections import Counter
 from dataclasses import dataclass
 import re
+import shlex
 import sys
 from collections import deque
 from collections.abc import Iterable
@@ -938,6 +939,8 @@ def report_unresolved(
     revisiting the other three call sites and the documented contract.
     """
     if not candidates:
+        if index is not None and _doc_not_symbol(index, target):
+            return EXIT_NOT_FOUND
         print(f"dekko: no symbol matches '{target}'", file=sys.stderr)
         suggestions = _suggest_symbols(index, target) if index else []
         if suggestions:
@@ -955,6 +958,22 @@ def report_unresolved(
     for row in render_candidates(candidates):
         print(row, file=sys.stderr)
     return EXIT_AMBIGUOUS
+
+
+def _doc_not_symbol(index: MapIndex, target: str) -> bool:
+    """Name the doc commands when a symbol target is an indexed doc,
+    rather than the closest symbols, which have nothing to do with it."""
+    doc = target.partition("#")[0]
+    if not doc or not docs_mod.match_doc(index, doc):
+        return False
+    quoted = shlex.quote(target)
+    print(
+        f"dekko: '{target}' is a doc, not a symbol; try `dekko query refs "
+        f"{quoted}` (the code it names) or `dekko query docs {quoted}` "
+        "(the docs that link to it)",
+        file=sys.stderr,
+    )
+    return True
 
 
 def _edge_key(action: str, sym: Symbol, other_id: str) -> tuple[str, str]:

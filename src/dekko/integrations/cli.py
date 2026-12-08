@@ -462,8 +462,12 @@ def _row_count(value: str) -> int:
 
 
 def _stale_kinds(value: str) -> frozenset[str]:
-    """``docs --kind``: a comma list of ``docs_mod.STALE_KINDS``."""
-    kinds = search.parse_kinds(value) or frozenset()
+    """``docs --kind``: a comma list of ``docs_mod.STALE_KINDS``, or
+    the words of ``docs_mod.STALE_KIND_WORDS``."""
+    kinds = frozenset(
+        docs_mod.STALE_KIND_WORDS.get(k, k)
+        for k in search.parse_kinds(value) or ()
+    )
     unknown = sorted(kinds - set(docs_mod.STALE_KINDS))
     if unknown or not kinds:
         raise argparse.ArgumentTypeError(
@@ -1497,7 +1501,8 @@ def build_subcommand_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="KIND[,KIND...]",
         help="only these comma-separated reasons: "
-        f"{', '.join(docs_mod.STALE_KINDS)} (default: all)",
+        f"{', '.join(docs_mod.STALE_KINDS)}, or heading, anchor, member "
+        "as the rows say them (default: all)",
     )
     p_docs.add_argument(
         "--limit",

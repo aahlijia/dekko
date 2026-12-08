@@ -963,3 +963,21 @@ def test_docs_on_a_bare_heading_points_at_it(
 
     assert code == 3
     assert "a doc heading has that text: README.md#layout" in err
+
+
+def test_stale_kind_takes_the_word_a_row_prints() -> None:
+    assert cli._stale_kinds("heading,member") == {"no-heading", "no-member"}
+    assert cli._stale_kinds("anchor") == {"no-heading"}
+
+
+def test_callers_of_a_doc_names_the_doc_commands(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, err = _run(
+        capsys, "query", "callers", "README.md", "--root", str(repo)
+    )
+
+    assert code == 3
+    assert "'README.md' is a doc, not a symbol" in err
+    assert "dekko query refs README.md" in err
+    assert "closest matches" not in err

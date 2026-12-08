@@ -643,6 +643,12 @@ def _relation_tool(
     full = _index_for(ctx, args)
     index = full if include_tests else full.without_tests()
     target = _require(args, "symbol")
+    if action in ("callers", "callees") and _indexed_doc_target(full, target):
+        raise ToolError(
+            f"'{target}' is a doc, not a symbol, so it has no {action}: "
+            "query_symbol on it lists the code it names, find_usages the "
+            "docs that link to it"
+        )
     limit = _limit_arg(args)
     sites = _bool_arg(args, "sites", False)
     budget = _budget_arg(args, DEFAULT_RELATION_BUDGET)
@@ -874,6 +880,13 @@ def _doc_target(index: mapfile.MapIndex, target: str) -> bool:
     ):
         return False
     return not query.resolve_target(index, target)[1]
+
+
+def _indexed_doc_target(index: mapfile.MapIndex, target: str) -> bool:
+    """Whether ``target`` is a doc target that names an indexed doc; a
+    doc-shaped name that is no doc keeps the symbol miss's reply."""
+    doc = target.partition("#")[0]
+    return _doc_target(index, target) and bool(docs_mod.match_doc(index, doc))
 
 
 def _require_one_doc(index: mapfile.MapIndex, target: str) -> None:

@@ -298,6 +298,13 @@ def why_text(why: str, now: str | None) -> str:
 
 
 STALE_KINDS = ("missing", "no-heading", "no-member", "past-end", "moved")
+# The words a row prints (``no such heading``) that ``--kind`` also
+# takes, mapped to the reason they stand for.
+STALE_KIND_WORDS = {
+    "heading": "no-heading",
+    "anchor": "no-heading",
+    "member": "no-member",
+}
 
 _STALEIGNORE = f"{CACHE_DIR}/{STALEIGNORE_FILE}"
 

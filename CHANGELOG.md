@@ -104,6 +104,16 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   such heading`. Tags now drop out only outside code spans (rust-book:
   18 heading anchors change, `docs --stale` 4 -> 3 rows; zed 9, cline
   2, none on five other repos). Maps refresh on the next `map`.
+- **A doc path given to a symbol command says it is a doc.** `query
+  callers README.md` (and `symbol`, `callees`, `trace`, `workset`,
+  `context`) listed the closest symbols, which had nothing to do with
+  the doc; it now names `query refs` and `query docs` for it, exit 3.
+  MCP `get_callers`/`get_callees` name `query_symbol` and
+  `find_usages`. A doc-shaped name that is no indexed doc keeps the
+  closest symbols.
+- **`docs --stale --kind` takes `heading`, `anchor` and `member`**,
+  the words its rows print, for `no-heading` and `no-member` (zed
+  `--kind heading`: usage error -> 8 rows).
 
 ## [1.14.0] - 2026-12-08
 
