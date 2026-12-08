@@ -221,6 +221,99 @@ def test_a_jdk_method_name_on_a_receiver_is_no_overload_pick(
     assert (f"{_MAIN}/User.java::User.go", "list.add") in _external(graph)
 
 
+def test_a_jdk_method_name_on_an_in_repo_typed_receiver_is_picked(
+    tmp_path: Path,
+) -> None:
+    """A receiver declared as an in-repo class is evidence the JDK name
+    means that class's method: ``b.add(x)`` on a ``Bag`` parameter is
+    ``Bag``'s one-argument ``add``, though ``Box`` has an ``add`` too."""
+    graph = _graph(
+        tmp_path,
+        {
+            f"{_MAIN}/Bag.java": _BAG,
+            f"{_MAIN}/Box.java": _class(
+                "Box", "    public void add(Object a) { }\n"
+            ),
+            f"{_MAIN}/User.java": _class(
+                "User", "    void go(Bag b, Object x) { b.add(x); }\n"
+            ),
+        },
+    )
+    caller = f"{_MAIN}/User.java::User.go"
+    assert (caller, f"{_MAIN}/Bag.java::Bag.add") in _edges(graph)
+    assert not [row for row in graph.ambiguous if row[0] == caller]
+
+
+_SOURCE = _class(
+    "Source",
+    "    public void put(String n, String v) { }\n"
+    "    public void put(Name n, String v) { }\n",
+)
+
+
+def test_a_literal_splits_jdk_named_overloads_of_a_typed_local(
+    tmp_path: Path,
+) -> None:
+    """``"a"`` can't be a ``Name``, so ``s.put("a", "1")`` on a
+    ``Source`` local is ``put(String, String)``."""
+    graph = _graph(
+        tmp_path,
+        {
+            f"{_MAIN}/Name.java": _class("Name", ""),
+            f"{_MAIN}/Source.java": _SOURCE,
+            f"{_MAIN}/Other.java": _class(
+                "Other", "    public void put(String n, String v) { }\n"
+            ),
+            f"{_MAIN}/User.java": _class(
+                "User",
+                "    void go() {\n"
+                "        Source s = new Source();\n"
+                '        s.put("a", "1");\n'
+                "    }\n",
+            ),
+        },
+    )
+    caller = f"{_MAIN}/User.java::User.go"
+    assert (caller, f"{_MAIN}/Source.java::Source.put") in _edges(graph)
+    assert not _rows(graph, "put")
+
+
+def test_a_jdk_method_name_on_an_untyped_receiver_is_no_overload_pick(
+    tmp_path: Path,
+) -> None:
+    """``t`` holds a call result the walk can't type, so one class
+    owning every in-repo ``add`` still doesn't make ``t.add(x)`` its."""
+    graph = _graph(
+        tmp_path,
+        {f"{_MAIN}/Bag.java": _BAG, f"{_MAIN}/User.java": _user("t.add(1);")},
+    )
+    caller = f"{_MAIN}/User.java::User.go"
+    assert not [p for p in _edges(graph) if p[0] == caller]
+
+
+def test_a_typed_pick_the_caller_cant_reach_is_no_edge(
+    tmp_path: Path,
+) -> None:
+    """The literal leaves only a private overload, which another class
+    can't call."""
+    graph = _graph(
+        tmp_path,
+        {
+            f"{_MAIN}/Name.java": _class("Name", ""),
+            f"{_MAIN}/Source.java": _class(
+                "Source",
+                "    private void put(String n, String v) { }\n"
+                "    public void put(Name n, String v) { }\n",
+            ),
+            f"{_MAIN}/User.java": _class(
+                "User", '    void go(Source s) { s.put("a", "1"); }\n'
+            ),
+        },
+    )
+    caller = f"{_MAIN}/User.java::User.go"
+    assert (caller, f"{_MAIN}/Source.java::Source.put") not in _edges(graph)
+
+
 def test_an_ambiguous_row_lists_what_the_call_could_mean(
     tmp_path: Path,
 ) -> None:

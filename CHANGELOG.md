@@ -122,6 +122,16 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
   `__fixtures__/` records none, and fixture docs leave doc communities
   unless `--tests` is passed (zed: 38 -> 36 rows; no change on seven
   other repos). Maps refresh on the next `map`.
+- **Literal arguments pick among a typed receiver's overloads for JDK
+  method names too.** A call like `source.put("a.b", "1")` on a local
+  declared as an in-repo class tied that class's `put(String, String)`
+  and `put(ConfigurationPropertyName, String)`, because names such as
+  `put`, `add`, `matches` and `apply` were kept out of the overload
+  pick for every receiver. They are now kept out only when the
+  receiver's type is unknown or outside the repo, so `list.add(x)` on
+  a `List` still never lands on an in-repo `add`. spring-boot: 711
+  call sites gain an edge, ambiguous rows 17,213 -> 16,885, `unused`
+  1,526 -> 1,515 with no row joining; tensorflow's Java gains one edge.
 
 ## [1.14.0] - 2026-12-08
 

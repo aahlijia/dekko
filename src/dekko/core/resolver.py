@@ -4080,7 +4080,8 @@ def _pick_candidate_ladder(
 
     ``noise_guard=False`` skips that check: the caller already narrowed
     the candidates to a typed receiver's own members, so the name is
-    evidence enough (``_walk_skips_noise_guard``).
+    evidence enough (``_walk_skips_noise_guard``). It also lifts
+    ``_java_overloads_by_count``'s JDK-name guard, for the same reason.
 
     ``raw_imports``, when given, is the calling file's full (undeduped)
     import list — passed only for whole-file-include languages
@@ -4167,7 +4168,9 @@ def _pick_candidate_ladder(
     ):
         return _NOISE
 
-    candidates = _java_overloads_by_count(call, candidates, index, repo_stems)
+    candidates = _java_overloads_by_count(
+        call, candidates, index, repo_stems, typed_receiver=not noise_guard
+    )
     if not isinstance(candidates, list):
         return candidates
 
@@ -5256,6 +5259,8 @@ def _java_overloads_by_count(
     candidates: list[Symbol],
     index: dict[str, list[Symbol]],
     repo_stems: set[str] | None,
+    *,
+    typed_receiver: bool = False,
 ) -> list[Symbol] | _Noise | None:
     """Narrow one class's overload set to the overload a count fits.
 
@@ -5277,13 +5282,18 @@ def _java_overloads_by_count(
 
     A receiver call by a JDK core-type method name
     (``_JAVA_STD_METHOD_NAMES``) is left as it was: a class owning
-    every in-repo ``add`` is no reason ``list.add(x)`` means it.
+    every in-repo ``add`` is no reason ``list.add(x)`` means it. A
+    receiver the walk typed as an in-repo class is that evidence:
+    ``source.put("a.b", "1")`` on a ``MockConfigurationPropertySource``
+    local picks among that class's ``put`` overloads.
 
     Args:
         call: The raw call or reference being resolved.
         candidates: The ladder's live candidates.
         index: The bare-name index, for ``_arity_plausible``.
         repo_stems: Non-``None`` when the caller handles ``_NOISE``.
+        typed_receiver: The receiver walk narrowed ``candidates`` to a
+            typed receiver's members (``_walk_skips_noise_guard``).
 
     Returns:
         ``candidates`` unchanged when the rule doesn't apply, a list of
@@ -5301,6 +5311,7 @@ def _java_overloads_by_count(
             call.receiver
             and call.receiver not in ("this", "super")
             and call.name in _JAVA_STD_METHOD_NAMES
+            and not typed_receiver
         )
     ):
         return candidates
@@ -6544,12 +6555,13 @@ _JAVA_ASSERTION_METHOD_NAMES = frozenset(
 # ``Map.Entry``, ``Iterator``, ``Stream``, ``Optional``, ``String``/
 # ``StringBuilder``, the boxed numbers, threads and executors, IO
 # streams, ``Class`` and ``java.util.function``. Consulted by the Java
-# overload rung only (``_java_overloads_by_count``), never by the noise
-# guard: these repos define the names for real, and on spring-boot and
-# tensorflow a sole-rung guard lost more right edges (``docker.
-# container().wait(..)``, ``Shape.size(0)``) than wrong ones. The
-# overload rung is different: tensorflow's one class owning every
-# in-repo ``add`` turned 125 ``list.add(x)`` calls into edges.
+# overload rung only (``_java_overloads_by_count``), and only for a
+# receiver the walk didn't type, never by the noise guard: these repos
+# define the names for real, and on spring-boot and tensorflow a
+# sole-rung guard lost more right edges (``docker.container().wait(..)``,
+# ``Shape.size(0)``) than wrong ones. The overload rung is different:
+# tensorflow's one class owning every in-repo ``add`` turned 125
+# ``list.add(x)`` calls into edges.
 _JAVA_STD_METHOD_NAMES = frozenset(
     {
         # Object
