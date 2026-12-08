@@ -2064,9 +2064,9 @@ _CPP_QUALIFIED_SCOPE_VERSION = 2
 
 # Bump when ``extractor._JsLocals`` changes which JS/TS variable
 # declarations give a call's receiver a type (``RawCall.receiver_type``):
-# the initializers read, the scopes, which declaration wins. Code
-# outside the query.
-_JS_LOCAL_TYPE_VERSION = 1
+# the initializers read, the scopes, which declaration wins, and a
+# parenthesized cast receiver's type. Code outside the query.
+_JS_LOCAL_TYPE_VERSION = 2
 
 # Bump when ``extractor._mark_js_function_scopes`` changes which nested
 # JS/TS functions get a ``Symbol.scope`` or the lines it spans. Code

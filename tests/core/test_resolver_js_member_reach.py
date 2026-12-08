@@ -1,7 +1,8 @@
 """What a JS/TS call with a receiver can and can't reach.
 
 ``entry.isDirectory()`` on a loop variable tied two unrelated top-level
-``isDirectory`` functions.
+``isDirectory`` functions, and ``(x as Blob).text()`` and
+``res.text()`` landed on the repo's one ``text`` method.
 """
 
 from pathlib import Path
@@ -143,3 +144,58 @@ def test_a_property_of_a_local_is_read_as_before(tmp_path: Path) -> None:
         },
     )
     assert _callees(g, "src/e.ts::use") == {"src/d.ts::zzTop"}
+
+
+_CURSOR = "export class Cursor { text(): string { return '' } }\n"
+
+
+def test_a_cast_receiver_is_typed_by_its_cast(tmp_path: Path) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            "src/cursor.ts": _CURSOR.replace("text()", "zzText()"),
+            "src/rg.ts": (
+                "export async function run(proc: any) {\n"
+                "  await (proc.stdout as unknown as Blob).zzText()\n"
+                "}\n"
+            ),
+        },
+    )
+    assert _callees(g, "src/rg.ts::run") == set()
+
+
+def test_a_cast_to_a_repo_class_reaches_its_method(tmp_path: Path) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            "src/cursor.ts": (
+                _CURSOR.replace("text()", "zzText()")
+                + "export class Other { zzText(): string { return '' } }\n"
+            ),
+            "src/rg.ts": (
+                "import { Cursor } from './cursor'\n"
+                "export function run(x: unknown) { (x as Cursor).zzText() }\n"
+            ),
+        },
+    )
+    assert _callees(g, "src/rg.ts::run") == {"src/cursor.ts::Cursor.zzText"}
+
+
+def test_body_readers_are_built_ins(tmp_path: Path) -> None:
+    g = _graph(
+        tmp_path,
+        {
+            "src/cursor.ts": _CURSOR,
+            "src/xaa.ts": (
+                "import { Cursor } from './cursor'\n"
+                "export async function get(fetchFn: any, c: Cursor) {\n"
+                "  const res = await fetchFn('u')\n"
+                "  await res.text()\n"
+                "  c.text()\n"
+                "}\n"
+            ),
+        },
+    )
+    assert _callees(g, "src/xaa.ts::get") == {"src/cursor.ts::Cursor.text"}
+    edge = next(e for e in g.edges if e.caller == "src/xaa.ts::get")
+    assert edge.lines == [5]

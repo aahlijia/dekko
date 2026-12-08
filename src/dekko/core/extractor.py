@@ -1996,7 +1996,9 @@ def _tag_call_scope(
         and call.bound in ("local", None)
         and call.receiver
     ):
-        call.receiver_type = local_types.receiver_type(call, node)
+        call.receiver_type = _js_cast_receiver_type(
+            node
+        ) or local_types.receiver_type(call, node)
     elif spec.name == "rust" and node.type == "field_expression":
         call.receiver_type = _rust_number_type(
             node.child_by_field_name("value")
@@ -2419,6 +2421,19 @@ def _js_value_type(value: Node | None) -> str | None:
             return _JS_FETCH_TYPE
 
     return None
+
+
+def _js_cast_receiver_type(callee: Node) -> str | None:
+    """The type a parenthesized JS/TS receiver names, read as an
+    initializer is (``_js_value_type``): ``(x as Blob).text()`` gives
+    ``Blob``."""
+    if callee.type != "member_expression":
+        return None
+    receiver = callee.child_by_field_name("object")
+    if receiver is None or receiver.type != "parenthesized_expression":
+        return None
+
+    return _js_value_type(receiver)
 
 
 def _js_fetch_is_global(

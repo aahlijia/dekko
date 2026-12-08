@@ -22,6 +22,14 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
 - **`diff`, `affected` and `workset` say how long a slow stale-map
   regen took**, as the read commands already did (`note: the stale map
   took N s to regenerate`).
+- **A parenthesized cast types its JS/TS receiver, and `Response`
+  bodies are built-ins.** `(proc.stdout as unknown as Blob).text()` is
+  read as a `Blob` call, and `.text()`, `.json()`, `.arrayBuffer()` and
+  `.blob()` on a receiver dekko can't type are external, so neither
+  lands on the repo's one `Cursor.text` any more: claude-code's
+  `Cursor.text` drops from 3 wrong call sites to 0, and cline loses one
+  ambiguous row. A receiver typed as an in-repo class, by a cast or a
+  declaration, still reaches its own method.
 - **A JS/TS call on a local or parameter no longer ties unrelated
   top-level functions.** `entry.isDirectory()` on a loop variable was
   ambiguous between two repo files' `isDirectory` functions, and

@@ -6601,15 +6601,21 @@ _CPP_STD_METHOD_NAMES = frozenset(
     }
 )  # fmt: skip
 
-# JS/TS iterator and string built-ins: ``keys``/``entries``/``values``
-# on every ``Map``, ``Set``, array and ``Object`` iterator, and
-# ``String.prototype.normalize``. An untyped receiver calling one of
-# these took the repo's one ``FileStateCache.keys`` or was ambiguous
-# among every repo ``normalize``. Gated to JS/TS paths, so Java's enum
-# ``values()`` and Python's ``dict.keys()`` are untouched.
+# JS/TS iterator, string and body built-ins: ``keys``/``entries``/
+# ``values`` on every ``Map``, ``Set``, array and ``Object`` iterator,
+# ``String.prototype.normalize``, and the ``Response``/``Blob`` body
+# readers. An untyped receiver calling one of these took the repo's one
+# ``FileStateCache.keys`` or was ambiguous among every repo
+# ``normalize``, and ``res.text()`` on what an injected ``fetchFn``
+# returned took the repo's one ``Cursor.text``. Gated to JS/TS paths,
+# so Java's enum ``values()`` and Python's ``dict.keys()`` are
+# untouched.
 _JS_BUILTIN_METHOD_NAMES = frozenset(
-    {"keys", "entries", "values", "normalize"}
-)
+    {
+        "keys", "entries", "values", "normalize",
+        "text", "json", "arrayBuffer", "blob",
+    }
+)  # fmt: skip
 
 # AssertJ/JUnit/Hamcrest fluent-assertion chain terminals
 # (``assertThat(x).isTrue()``, ``assertThat(list).hasSize(3)``). Same
@@ -7395,12 +7401,24 @@ def _walk_written_receiver(call: RawCall, ctx: _WalkCtx) -> WalkResult | None:
             return _walk_type_text(cast.group(1), call.path, ctx)
     if call.receiver_type and call.path.endswith(".rs"):
         return _walk_rust_number(call, ctx)
+    if (
+        call.receiver_type
+        and call.receiver == _OPAQUE_RECEIVER
+        and _site_language(call.path) in _JS_FAMILY
+    ):
+        # ``(proc.stdout as unknown as Blob).text()``: the cast's type.
+        return _walk_js_local_type(call, ctx)
     built = _java_constructed_type(call)
     if built is None:
         return None
     result = _walk_type_text(built, call.path, ctx)
 
     return None if result.kind == "unknown" else result
+
+
+# The receiver text the extractor writes for an expression it can't
+# name (``(x as T)``, ``f()[0]``).
+_OPAQUE_RECEIVER = "(\u2026)"
 
 
 def _walk_rust_number(call: RawCall, ctx: _WalkCtx) -> WalkResult | None:
