@@ -9,6 +9,8 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
 
 ## [Unreleased]
 
+## [1.15.0] - 2026-12-10
+
 ### Fixed
 - **A folder its repository ignores is mapped as having no git.** With
   a `.git` git can't read, git answered for the parent repository:
