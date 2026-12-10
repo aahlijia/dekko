@@ -438,11 +438,13 @@ def render(
     possible: list[PossibleImpact] | None = None,
     show_possible: bool = False,
     changed: tuple[int, int] | None = None,
+    changed_docs: list[str] | None = None,
 ) -> None:
     """Emit the impacted-test report as text or JSON.
 
-    ``changed`` is ``(files, symbols)`` changed since ``rev``, when
-    known, so an empty answer can say whether anything changed at all.
+    ``changed`` is ``(files, symbols)`` changed since ``rev``, and
+    ``changed_docs`` the docs changed since it, when known, so an empty
+    answer can say whether anything changed at all.
 
     ``possible`` (see ``_possible_impacts``) is always counted, in a
     note line (text) or ``possible_total``/``possible_example`` (JSON),
@@ -470,10 +472,11 @@ def render(
             possible,
             show_possible,
             changed,
+            changed_docs,
         )
         return
     if not impacts:
-        print(_no_impact_headline(rev, len(possible), changed))
+        print(_no_impact_headline(rev, len(possible), changed, changed_docs))
         if coverage:
             print(
                 f"  note: {coverage} — this answer may be incomplete",
@@ -494,13 +497,16 @@ def render(
 
 
 def _no_impact_headline(
-    rev: str, possible: int, changed: tuple[int, int] | None
+    rev: str,
+    possible: int,
+    changed: tuple[int, int] | None,
+    changed_docs: list[str] | None = None,
 ) -> str:
     """The first line of an answer with no certain impacted test.
 
     "no impacted tests" alone read as "safe" when tests may call the
     changed code through an ambiguous call, and as "nothing changed"
-    when a file changed but none of its symbols did.
+    when a file or a doc changed but no symbol did.
     """
     if possible:
         return (
@@ -508,13 +514,13 @@ def _no_impact_headline(
             "possible ('--possible' lists them)"
         )
     line = f"dekko: no impacted tests vs {rev[:12]}"
-    if changed is not None and changed[0] and not changed[1]:
-        line += (
-            f" ({changed[0]} file(s) changed, no symbol in them changed: "
-            "comments, whitespace, or top-level code)"
-        )
+    note = (
+        diff.unchanged_note(changed[0], changed_docs or [])
+        if changed is not None and not changed[1]
+        else None
+    )
 
-    return line
+    return f"{line}; {note}" if note else line
 
 
 def _render_json(
@@ -526,6 +532,7 @@ def _render_json(
     possible: list[PossibleImpact],
     show_possible: bool,
     changed: tuple[int, int] | None = None,
+    changed_docs: list[str] | None = None,
 ) -> None:
     """``render``'s JSON form."""
     entries = [_impact_json(i) for i in impacts]
@@ -552,6 +559,8 @@ def _render_json(
         doc["coverage_warning"] = coverage
     if changed is not None:
         doc["changed_files"], doc["changed_symbols"] = changed
+    if changed_docs is not None:
+        doc["changed_docs"] = changed_docs
     print(json.dumps(doc, indent=2))
 
 
@@ -854,7 +863,7 @@ def run(
         return EXIT_ERROR
     impacts, result, new, target_rev, prov = outcome
     possible = possible_from_diff(result, new, impacts)
-    files = diff.changed_source_paths(root, target_rev)
+    paths = diff.changed_paths(root, target_rev)
     render(
         impacts,
         target_rev,
@@ -867,11 +876,12 @@ def run(
         show_possible=show_possible,
         changed=(
             None
-            if files is None
+            if paths is None
             else (
-                len(files),
+                len(paths[0]),
                 len(result.changed) + len(result.added) + len(result.removed),
             )
         ),
+        changed_docs=None if paths is None else paths[1],
     )
     return EXIT_IMPACTED if impacts else EXIT_NONE

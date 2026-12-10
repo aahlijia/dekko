@@ -5,7 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from dekko.core.walker import discover, discover_docs, find_config_files
+from dekko.core.walker import (
+    discover,
+    discover_docs,
+    find_config_files,
+    git_owns,
+)
 
 
 def _touch(path: Path, content: str = "x = 1\n") -> None:
@@ -592,3 +597,29 @@ def test_a_folder_its_parent_repo_ignores_is_walked(tmp_path: Path) -> None:
     (sub / "a.py").write_text("def f():\n    pass\n")
     files, _ = discover(sub)
     assert files == ["a.py"]
+
+
+def test_the_walk_skips_dekkos_own_output(tmp_path: Path) -> None:
+    # No git here, so the filesystem walk lists the files.
+    _touch(tmp_path / "a.py")
+    _touch(tmp_path / ".dekko/MAP.md", "# Code Map — repo\n" + "x" * 200)
+    _touch(tmp_path / ".dekko/map/src.md", "# `src/`\n" + "x" * 200)
+
+    assert discover(tmp_path, max_file_size=100) == (["a.py"], [])
+
+
+def test_git_owns_only_folders_a_readable_repo_tracks(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    repo = tmp_path / "repo"
+    _touch(repo / "pkg" / "a.py")
+    _touch(repo / ".gitignore", "ignored/\n")
+    (repo / "ignored" / ".git").mkdir(parents=True)
+    _git(repo, "init", "-q")
+
+    assert git_owns(repo)
+    assert git_owns(repo / "pkg")
+    assert not git_owns(outside)
+    # An empty `.git` is no repository, so git answers for the parent,
+    # which ignores the folder.
+    assert not git_owns(repo / "ignored")

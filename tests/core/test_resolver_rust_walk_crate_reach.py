@@ -1,5 +1,5 @@
-"""A member the receiver walk reaches must live in a crate the caller's
-crate reaches.
+"""A member the receiver walk reaches, or an ambiguous call's
+candidate, must live in a crate the caller's crate reaches.
 
 A value of a type can only exist in a crate whose dependency graph
 holds the type's crate, and a trait object can only dispatch to an
@@ -35,10 +35,16 @@ def _externals(graph: CallGraph, caller: str) -> set[str]:
     return {e.callee for e in graph.external if e.caller == caller}
 
 
+def _ambiguous(graph: CallGraph, caller: str) -> dict[str, set[str]]:
+    return {name: set(ids) for c, name, ids in graph.ambiguous if c == caller}
+
+
 def _crate(name: str, body: str, deps: str = "") -> dict[str, str]:
     manifest = f'[package]\nname = "{name}"\n\n[lib]\npath = "src/{name}.rs"\n'
     if deps:
-        manifest += f'\n[dependencies]\n{deps} = {{ path = "../{deps}" }}\n'
+        manifest += "\n[dependencies]\n" + "".join(
+            f'{dep} = {{ path = "../{dep}" }}\n' for dep in deps.split()
+        )
     return {
         f"crates/{name}/Cargo.toml": manifest,
         f"crates/{name}/src/{name}.rs": body,
@@ -153,3 +159,98 @@ def test_file_under_no_crate_keeps_walked_pick(tmp_path: Path) -> None:
     )
     caller = "lib/pool.rs::Pool.send"
     assert _pairs(graph, caller) == {"lib/defs.rs::Maybe.unwrap"}
+
+
+def _writer(name: str) -> dict[str, str]:
+    return _crate(
+        name,
+        "pub trait Write {\n"
+        "    fn write_all(&mut self, buf: &[u8]) -> u8;\n"
+        "}\n"
+        "pub struct Sink;\n"
+        "impl Write for Sink {\n"
+        "    fn write_all(&mut self, buf: &[u8]) -> u8 {\n"
+        "        0\n"
+        "    }\n"
+        "}\n",
+    )
+
+
+_HANDLE = (
+    "use std::io::Write;\n"
+    "use std::net::TcpStream;\n"
+    "pub fn handle(mut stream: TcpStream) {\n"
+    '    stream.write_all(b"ok").unwrap();\n'
+    "}\n"
+)
+
+# No type on the receiver: only the candidates' crates can decide.
+_HANDLE_UNTYPED = (
+    "pub fn handle() {\n"
+    '    let mut stream = std::net::TcpStream::connect("x").unwrap();\n'
+    '    stream.write_all(b"ok").unwrap();\n'
+    "}\n"
+)
+
+
+def test_tie_among_unreached_crates_is_external(tmp_path: Path) -> None:
+    graph = _graph(
+        tmp_path, _writer("a") | _writer("b") | _crate("web", _HANDLE_UNTYPED)
+    )
+    caller = "crates/web/src/web.rs::handle"
+    assert "write_all" not in _ambiguous(graph, caller)
+    assert "stream.write_all" in _externals(graph, caller)
+
+
+def test_tie_among_reached_crates_stays_ambiguous(tmp_path: Path) -> None:
+    graph = _graph(
+        tmp_path,
+        _writer("a")
+        | _writer("b")
+        | _crate("web", _HANDLE_UNTYPED, deps="a b"),
+    )
+    caller = "crates/web/src/web.rs::handle"
+    assert len(_ambiguous(graph, caller)["write_all"]) >= 2
+
+
+def test_tie_in_file_under_no_crate_stays_ambiguous(tmp_path: Path) -> None:
+    sources = {
+        f"lib/{name}.rs": body
+        for name in ("a", "b")
+        for body in _writer(name).values()
+        if body.startswith("pub trait")
+    }
+    graph = _graph(tmp_path, sources | {"lib/web.rs": _HANDLE_UNTYPED})
+    assert len(_ambiguous(graph, "lib/web.rs::handle")["write_all"]) >= 2
+
+
+_OWN_BUF = (
+    "pub struct Buf;\n"
+    "impl Buf {\n"
+    "    pub fn write_all(&mut self, buf: &[u8]) -> u8 {\n"
+    "        0\n"
+    "    }\n"
+    "}\n"
+)
+
+
+def test_unreached_trait_leaves_outside_parameter_outside(
+    tmp_path: Path,
+) -> None:
+    graph = _graph(
+        tmp_path,
+        _writer("a") | _writer("b") | _crate("web", _HANDLE + _OWN_BUF),
+    )
+    caller = "crates/web/src/web.rs::handle"
+    assert _pairs(graph, caller) == set()
+    assert "write_all" not in _ambiguous(graph, caller)
+    assert "stream.write_all" in _externals(graph, caller)
+
+
+def test_reached_trait_can_still_bring_the_method(tmp_path: Path) -> None:
+    graph = _graph(
+        tmp_path,
+        _writer("a") | _crate("web", _HANDLE + _OWN_BUF, deps="a"),
+    )
+    caller = "crates/web/src/web.rs::handle"
+    assert "stream.write_all" not in _externals(graph, caller)

@@ -9,6 +9,197 @@ Dates are when the work landed on `develop`; releases are cut by pushing a
 
 ## [Unreleased]
 
+## [1.15.0] - 2026-12-10
+
+### Fixed
+- **A folder its repository ignores is mapped as having no git.** With
+  a `.git` git can't read, git answered for the parent repository:
+  `status` showed the parent's commit and `diff` failed with a
+  `not a gzip file` archive error. `diff`, `affected` and `workset` now
+  say the folder has no git history to compare against, the same as
+  outside any repository, instead of git's raw error.
+- **dekko's own `.dekko/` pages are never counted as skipped files.**
+  Without git, an oversized `MAP.md` page showed up as `skipped: too
+  large` and in the coverage note under every read.
+- **`diff`, `affected` and `workset` say how long a slow stale-map
+  regen took**, as the read commands already did (`note: the stale map
+  took N s to regenerate`).
+- **`query symbol Scope.ToGraph` finds a method whose qualname starts
+  with a namespace.** C++ qualnames carry their namespace
+  (`tensorflow.Scope.ToGraph`), so `Scope.ToGraph` and `Scope::ToGraph`
+  were neither a whole qualname nor a bare name and found nothing. A
+  `Class.method` that no qualname matches whole now matches the
+  qualnames it ends, whole segments only (`cope.ToGraph` still finds
+  nothing); several matches are listed as an ambiguous target. On
+  tensorflow, `Scope.ToGraph` and `Status.ok` resolve and
+  `Graph.AddNode` lists its two overloads. Ids, exact qualnames and
+  bare names resolve as before.
+- **A C++ `static` function, or one in an unnamed namespace, is no
+  longer a candidate for calls in other files.** No other file can
+  name such a function, yet a test file's `success()` helper tied
+  every `mlir::success()` call in tensorflow and a local
+  `TensorShape(..)` helper every construction of the class. A call
+  that would be left with one function or method once the helper is
+  dropped keeps its other candidates, so a lone survivor isn't picked
+  on its name alone. tensorflow's ambiguous rows drop from 131,086 to
+  126,794 (`TensorShape` from 1,775 to 2, `success` from 1,528 to 6),
+  and `unused` gains 3 rows and loses 6. These functions now carry
+  `"visibility": "private"` in `map.json`. C is unchanged.
+- **An aliased npm import no longer reaches a repo method of its
+  original name.** `import { refreshAuthorization as
+  sdkRefreshAuthorization } from "@modelcontextprotocol/sdk/client/auth.js"`
+  reached `ClaudeAuthProvider.refreshAuthorization` because the
+  specifier's last file and the repo's `auth.ts` share a stem. A
+  binding from outside the repo now names nothing in it, for calls and
+  for value references (`context as otelContext` from
+  `@opentelemetry/api` no longer references the repo's `context`). On
+  claude-code that drops 1 wrong call site and 12 wrong references.
+- **A parenthesized cast types its JS/TS receiver, and `Response`
+  bodies are built-ins.** `(proc.stdout as unknown as Blob).text()` is
+  read as a `Blob` call, and `.text()`, `.json()`, `.arrayBuffer()` and
+  `.blob()` on a receiver dekko can't type are external, so neither
+  lands on the repo's one `Cursor.text` any more: claude-code's
+  `Cursor.text` drops from 3 wrong call sites to 0, and cline loses one
+  ambiguous row. A receiver typed as an in-repo class, by a cast or a
+  declaration, still reaches its own method.
+- **A JS/TS call on a local or parameter no longer ties unrelated
+  top-level functions.** `entry.isDirectory()` on a loop variable was
+  ambiguous between two repo files' `isDirectory` functions, and
+  `reader.releaseLock()` landed on the repo's one `releaseLock`. A
+  function declared on its own becomes some object's property only
+  through its module (an `import * as`, `require` or `import()`
+  binding, which still reach it) or by being used as a value
+  somewhere outside tests (`{ isDirectory }`, `obj.f = f`). With
+  neither, such a call is external. cline's `isDirectory` ambiguous
+  rows drop from 48 to 14 and its ambiguous rows from 2,161 to 2,109;
+  claude-code loses 6 wrong call sites and obsidian-help 34.
+- **A Rust trait in a crate the caller can't use no longer hides a
+  std method on an outside-typed value.** A parameter typed with an
+  outside type (`text: &str`, `stream: TcpStream`) read as the
+  outside type's method unless some repo trait declared the same name,
+  wherever that trait lived. Now only a trait the caller's crate
+  depends on counts. zed loses 34 wrong call sites on 22 pairs, such
+  as `text.len()` on a `&str` landing on `Rope.len`, and its
+  ambiguous rows drop from 71,135 to 70,913; rust-book's
+  `stream.write_all(..)` on a `TcpStream` parameter is std's.
+- **An ambiguous Rust method call no longer lists only crates its
+  own crate can't use.** When every candidate of a tied `x.name(..)`
+  call lives in a crate the caller's crate doesn't depend on, the call
+  is outside the repo: `stream.write_all(..)` on a `TcpStream` in one
+  Cargo package stopped listing two other packages' `Write.write_all`.
+  rust-book's ambiguous rows drop from 175 to 76 and zed's from 73,466
+  to 71,135; no resolved call changes.
+- **`unused` and `query type` see types written outside signatures.**
+  A type counted as used only when it appeared in a parameter or
+  return annotation, so `unused` listed live TypeScript types and
+  `query type` answered "no results" for them. Now TS/TSX records a
+  type written in a variable annotation, an index signature or mapped
+  type, a cast (`as`, `satisfies`, `<T>x`), a type predicate, an alias
+  body, the type arguments of a call, `new` or heritage clause, a type
+  parameter's constraint or default, and a source-less `export type {
+  T }`; and a type's declared field types count in every language (a
+  type used only as another type's field type is no longer listed by
+  `unused`). A type naming itself in its own fields or alias body is
+  still not evidence, so a dead `interface Node { next: Node }` stays
+  listed. `query type` rows read `[field: cfg]`, `[cast]`, `[alias]`,
+  and so on. `unused --kinds all` type rows on six real repos:
+  claude-code 364 -> 104, cline 457 -> 21, obsidian-help 7 -> 0,
+  tensorflow 2,284 -> 2,210 (C/C++ field types), zed 198 -> 106,
+  spring-boot 241 -> 235, with no row joining. Only mentions that name
+  a repo type are written to `map.json` (about +4.5% on the two large
+  TS repos).
+- **`unused` sees class-attribute reads and default values.** A Python
+  class used only through its attributes (`Status.passed`,
+  `CONFIG.key`) and a name used only as a default value (Python
+  `n: int = LIMIT`, TS `backoff = DEFAULT_BACKOFF`, JS/TS
+  `{ size = DEFAULT }`) were listed as unused. Only a capitalized
+  attribute object counts, since a lowercase one is usually an
+  imported module (`train.FLAGS`) and would land on a same-named
+  function. `unused --kinds all` drops 16 rows on claude-code, 12 on
+  cline and 18 on tensorflow, with no row joining.
+- **A bash function run by `trap` is called.** `trap cleanup EXIT` and
+  `trap "cleanup" INT` now record a call to `cleanup`, so it shows in
+  `query callers` and leaves `unused` (tensorflow: 3 rows). A handler
+  that is a command string (`trap 'rm -f "$tmp"' TERM`) is not parsed.
+  Cached bash files re-extract on the next `map`.
+- **`diff`, `workset` and `affected` say what changed when no symbol
+  did.** A doc edit read as `no symbol changes` or `0 files, 0 symbols`;
+  the first line now ends ``; 1 doc changed: en/Home.md (`dekko docs
+  --stale en/Home.md`)``. A comment-only code edit ends `; 1 file
+  changed, no symbol in it changed (comments, whitespace, or top-level
+  code)` on all three (`affected` used to say `(1 file(s) changed, ...)`).
+  The `--json` forms gain `changed_files` and `changed_docs` (`workset`
+  under `seed`). Output for a change that touches symbols is unchanged.
+
+### Performance
+- **The first stale `diff`, `affected` or `workset` after an edit no
+  longer re-maps the map's own commit** when the map was built from a
+  clean tree at that commit. That map already is the commit's snapshot,
+  so it serves as the old side directly instead of a `git archive`
+  export and a full re-map, and lands in the rev-cache as before: 0.61x
+  the time on cline (11.3 s to 6.9 s) and 0.59x on spring-boot (39.2 s
+  to 23.2 s), with identical output. `dekko map` records `git_clean` in
+  its provenance for this. A map built with a tracked file edited, an
+  explicit rev other than the map's commit, or more than 500 files
+  moved since the map take the export as before; untracked docs don't
+  count.
+- **`docs --stale PATH` no longer passes on a path that matches no
+  doc.** The path was compared as typed, so an absolute path, `.`,
+  `x//y` or `x/./y` matched nothing and printed `no stale references in
+  0 docs` with exit 0, as did a typo or a path outside the repository.
+  Paths are now read as `outline` reads them (obsidian-help:
+  `$PWD/pt` 0 docs -> 60 rows in 181 docs, `.` 0 docs -> 3,504 rows in
+  6,197 docs), and a path outside the repository or with no indexed doc
+  at or under it exits 3 with a message. `query refs` on a path outside
+  the repository says so instead of guessing at unrelated docs.
+- **`query docs` answers on a folder of docs and on more headings.**
+  A folder holding only docs exited 3 (`holds no mapped files`); now
+  `query docs` on a folder also lists the sections of docs outside it
+  that link to docs under it, under a counting header, with `--json`
+  `linked_from` (zed `docs/src/ai/`: 34 sections into its 28 docs). A
+  bare folder name answers as the folder when no symbol has that name
+  (`query docs pkg` = `pkg/`), and a symbol that is also a folder's
+  name keeps its answer with an `also a folder:` note. A `#heading`
+  target now matches an explicit `{#id}` and the slug of a heading
+  after an emoji (`#quick-start` finds `🚀 Quick Start`), and a bare
+  heading's text given to `query docs` names the `doc#heading` to ask
+  for.
+- **A heading with a generic in a code span keeps it in its anchor.**
+  HTML tags were stripped before code spans were known, so
+  ``Shared Access to `Mutex<T>` `` slugged to `...-mutex` and a link to
+  `#shared-access-to-mutext`, as GitHub and mdBook spell it, was `no
+  such heading`. Tags now drop out only outside code spans (rust-book:
+  18 heading anchors change, `docs --stale` 4 -> 3 rows; zed 9, cline
+  2, none on five other repos). Maps refresh on the next `map`.
+- **A doc path given to a symbol command says it is a doc.** `query
+  callers README.md` (and `symbol`, `callees`, `trace`, `workset`,
+  `context`) listed the closest symbols, which had nothing to do with
+  the doc; it now names `query refs` and `query docs` for it, exit 3.
+  MCP `get_callers`/`get_callees` name `query_symbol` and
+  `find_usages`. A doc-shaped name that is no indexed doc keeps the
+  closest symbols.
+- **`docs --stale --kind` takes `heading`, `anchor` and `member`**,
+  the words its rows print, for `no-heading` and `no-member` (zed
+  `--kind heading`: usage error -> 8 rows).
+- **Docs under `fixtures/` and `__fixtures__/` are test docs, and no
+  test doc reports stale references.** Only a broken link from one doc
+  to another was skipped in a test folder; a link to a missing file, a
+  missing code name or a past-end line still failed `docs --stale`.
+  Now a doc in `test/`, `tests/`, `__tests__/`, `fixtures/` or
+  `__fixtures__/` records none, and fixture docs leave doc communities
+  unless `--tests` is passed (zed: 38 -> 36 rows; no change on seven
+  other repos). Maps refresh on the next `map`.
+- **Literal arguments pick among a typed receiver's overloads for JDK
+  method names too.** A call like `source.put("a.b", "1")` on a local
+  declared as an in-repo class tied that class's `put(String, String)`
+  and `put(ConfigurationPropertyName, String)`, because names such as
+  `put`, `add`, `matches` and `apply` were kept out of the overload
+  pick for every receiver. They are now kept out only when the
+  receiver's type is unknown or outside the repo, so `list.add(x)` on
+  a `List` still never lands on an in-repo `add`. spring-boot: 711
+  call sites gain an edge, ambiguous rows 17,213 -> 16,885, `unused`
+  1,526 -> 1,515 with no row joining; tensorflow's Java gains one edge.
+
 ## [1.14.0] - 2026-12-08
 
 ### Added

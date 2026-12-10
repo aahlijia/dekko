@@ -120,3 +120,32 @@ def test_cache_hit_keeps_sites_on_incremental_remap(
     assert [str(u) for u in after.type_uses] == [
         str(u) for u in before.type_uses
     ]
+
+
+def test_mentions_naming_no_repo_type_are_not_written(
+    make_mapped_repo: RepoFactory,
+) -> None:
+    root = make_mapped_repo(
+        {
+            "m.ts": (
+                "export interface Mine { a: number }\n"
+                "export function f(v: unknown): string {\n"
+                "  const s = v as string;\n"
+                "  const m = v as Mine;\n"
+                "  const e: Error | undefined = undefined;\n"
+                "  return String(s ?? m ?? e);\n"
+                "}\n"
+            )
+        }
+    )
+    doc = json.loads((root / ".dekko" / "map.json").read_text())
+    mentions = [
+        u for u in doc["type_uses"] if u["usage"] not in ("param", "return")
+    ]
+    assert [(u["usage"], u["type"]) for u in mentions] == [("cast", "Mine")]
+    # A null field is left out of the document; the loader defaults it.
+    assert "param_name" not in mentions[0]
+    index = mapfile.load_map(root)
+    assert index is not None
+    loaded = [u for u in index.type_uses if u.usage == "cast"]
+    assert loaded[0].param_name is None

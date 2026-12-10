@@ -194,6 +194,13 @@ class LanguageSpec:
             (see ``model.TypeUse``). ``None`` for languages whose
             parameter lists carry no annotations the read side could
             match (plain JS) or that have no measurement yet.
+        type_mention_query: Query capturing the types written outside
+            any signature or field, read by
+            ``extractor._collect_type_mentions`` into one ``TypeUse``
+            per capture. The capture name is the record's ``usage``
+            (``@annotation``, ``@cast``, ``@predicate``, ``@alias``,
+            ``@generic``, ``@export``). ``None`` for languages without
+            one.
         field_query: Query capturing each field a type declares, read
             by ``extractor._collect_fields`` into ``Symbol.fields``.
             Captures: ``@field`` (the declaration), ``@name``, and
@@ -223,6 +230,7 @@ class LanguageSpec:
     env_read_query: str | None = None
     type_alias_query: str | None = None
     type_use_query: str | None = None
+    type_mention_query: str | None = None
     field_query: str | None = None
     enum_variant_query: str | None = None
     binding_query: str | None = None
@@ -239,7 +247,12 @@ class LanguageSpec:
 # a call site) -- mirrors _JS_REFERENCE_BASE's identical shape for
 # JS/TS (`check_success=valid_ndk_path` is a call *keyword
 # argument*, not a call). Verified against the pinned
-# tree-sitter-python grammar.
+# tree-sitter-python grammar. A capitalized object of an attribute is
+# a read of that name too: a class used only through its class
+# attributes (``Status.passed``) or a constant read as ``CONFIG.key``
+# is not dead. Lowercase objects stay out: they are mostly modules
+# (``from pkg import train`` then ``train.FLAGS``), and a module is no
+# symbol, so the name would land on any same-named function.
 _PY_REFERENCE_QUERY = """
 (keyword_argument value: (identifier) @ref)
 (argument_list (identifier) @ref)
@@ -249,7 +262,9 @@ _PY_REFERENCE_QUERY = """
 (set (identifier) @ref)
 (assignment right: (identifier) @ref)
 (default_parameter value: (identifier) @ref)
+(typed_default_parameter value: (identifier) @ref)
 (return_statement (identifier) @ref)
+(attribute object: (identifier) @ref (#match? @ref "^[A-Z]"))
 """
 
 # Where Python binds a local name (see
@@ -753,8 +768,13 @@ _JS_FUNCTION_BOUNDARIES = (
 # node types split. ``array`` vs. ``array_pattern`` already has this
 # same split for the same reason (the existing
 # ``(array (identifier) @ref)`` line is already parent-scoped).
+# A default value (``size = DEFAULT``, ``{ size = DEFAULT }``) reads
+# the name it defaults to; TS spells a parameter default as
+# ``required_parameter value:`` (see ``_TS_TYPE_REFERENCE_EXTRA``).
 _JS_REFERENCE_BASE = """
 (pair value: (identifier) @ref)
+(assignment_pattern right: (identifier) @ref)
+(object_assignment_pattern right: (identifier) @ref)
 (object (shorthand_property_identifier) @ref)
 (array (identifier) @ref)
 (arguments (identifier) @ref)
@@ -824,6 +844,7 @@ _TS_TYPE_REFERENCE_EXTRA = """
 (non_null_expression (identifier) @ref)
 (as_expression (identifier) @ref)
 (satisfies_expression (identifier) @ref)
+(required_parameter value: (identifier) @ref)
 """
 
 # JSX attribute/expression values (``<Button onClick={handleClick}
@@ -1232,6 +1253,44 @@ _TS_TYPE_USE_QUERY = """
 (formal_parameters) @params
 """
 
+# Types written outside a signature and outside a field: a variable's
+# annotation, an index signature or mapped type, a cast, a type
+# predicate, an alias body, the type arguments of a call, a
+# construction or a heritage clause, a type parameter's constraint or
+# default, and an ``export type { X }`` list of the file's own types
+# (a re-export ``from`` another module names a type this file doesn't
+# use). The capture name is the ``TypeUse.usage`` each becomes. ``as
+# const`` has one named child and so no type to capture. An alias
+# whose body is an object or function type is left to its fields or
+# its parameter list.
+_TS_TYPE_MENTION_QUERY = """
+(variable_declarator type: (type_annotation (_) @annotation))
+(index_signature type: (type_annotation (_) @annotation))
+(mapped_type_clause type: (_) @annotation)
+(as_expression (_) (_) @cast .)
+(satisfies_expression (_) (_) @cast .)
+(type_predicate type: (_) @predicate)
+(type_alias_declaration value: (_) @alias)
+(call_expression type_arguments: (type_arguments) @generic)
+(new_expression type_arguments: (type_arguments) @generic)
+(extends_clause type_arguments: (type_arguments) @generic)
+(extends_type_clause
+  type: (generic_type type_arguments: (type_arguments) @generic))
+(implements_clause
+  (generic_type type_arguments: (type_arguments) @generic))
+(constraint (_) @generic)
+(default_type (_) @generic)
+(export_statement
+  "type"
+  (export_clause (export_specifier name: (identifier) @export))
+  !source)
+"""
+
+# ``<T>value`` is a cast only in ``.ts``: TSX reads it as an element.
+_TS_TYPE_ASSERTION_MENTION = """
+(type_assertion (type_arguments) @cast)
+"""
+
 # TypeScript-only binding form, appended to ``JAVASCRIPT.import_query``
 # for the TS/TSX specs: a CommonJS require wearing a type assertion,
 # ``const { X } = require("./x") as typeof import("./x")``. claude-code
@@ -1282,6 +1341,7 @@ TYPESCRIPT = LanguageSpec(
     env_read_query=_JS_ENV_READ_QUERY,
     type_alias_query=_TS_TYPE_ALIAS_QUERY,
     type_use_query=_TS_TYPE_USE_QUERY,
+    type_mention_query=_TS_TYPE_MENTION_QUERY + _TS_TYPE_ASSERTION_MENTION,
     field_query=_TS_FIELD_QUERY,
 )
 
@@ -1307,6 +1367,7 @@ TSX = LanguageSpec(
     env_read_query=_JS_ENV_READ_QUERY,
     type_alias_query=_TS_TYPE_ALIAS_QUERY,
     type_use_query=_TS_TYPE_USE_QUERY,
+    type_mention_query=_TS_TYPE_MENTION_QUERY,
     field_query=_TS_FIELD_QUERY,
 )
 
@@ -1916,7 +1977,7 @@ _CPP_ATTRIBUTE_MACRO_VERSION = 3
 # Bump when the Tier-2 engine (``extractor_generic.py``) changes what
 # it yields for an unchanged row. The rows themselves are hashed below,
 # so editing one needs no bump.
-_TIER2_ENGINE_VERSION = 1
+_TIER2_ENGINE_VERSION = 2
 
 # Bump when ``extractor._imports_python`` changes how it turns a
 # module-level ``name = a.b`` into an import of ``a``'s source. The
@@ -1930,9 +1991,10 @@ _PY_IMPORT_REBIND_VERSION = 1
 _CALL_ARG_COUNT_VERSION = 1
 
 # Bump when ``extractor._jvm_visibility`` changes which JVM methods and
-# constructors (or TS methods) get a ``Symbol.visibility`` or how
-# enclosing types narrow it. A walk up the tree outside any query.
-_JVM_VISIBILITY_VERSION = 2
+# constructors (or TS methods, or C++ functions) get a
+# ``Symbol.visibility`` or how enclosing types narrow it. A walk up the
+# tree outside any query.
+_JVM_VISIBILITY_VERSION = 3
 
 # Bump when ``extractor._java_written_type`` changes what a Java
 # ``new`` expression's callee text keeps of the type it writes (the
@@ -2003,9 +2065,9 @@ _CPP_QUALIFIED_SCOPE_VERSION = 2
 
 # Bump when ``extractor._JsLocals`` changes which JS/TS variable
 # declarations give a call's receiver a type (``RawCall.receiver_type``):
-# the initializers read, the scopes, which declaration wins. Code
-# outside the query.
-_JS_LOCAL_TYPE_VERSION = 1
+# the initializers read, the scopes, which declaration wins, and a
+# parenthesized cast receiver's type. Code outside the query.
+_JS_LOCAL_TYPE_VERSION = 2
 
 # Bump when ``extractor._mark_js_function_scopes`` changes which nested
 # JS/TS functions get a ``Symbol.scope`` or the lines it spans. Code

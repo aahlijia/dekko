@@ -75,7 +75,9 @@ over ones that only share the bare name, so `ErrorPage.java:ErrorPage`
 is the class, not the class plus its constructors. A bare name shared
 only by one class and that class's own constructors resolves to the
 class, with a note on stderr (its callers are every construction).
-Other ambiguous names list their candidates instead of guessing;
+A `Class.method` (or `Class::method`) that is no symbol's whole
+qualname matches the qualnames it ends, whole segments only, so
+`Scope.ToGraph` finds C++'s `tensorflow.Scope.ToGraph`. Other ambiguous names list their candidates instead of guessing;
 `query --lang LANG` keeps only the LANG ones (`dekko query symbol main
 --lang go`), and a name with none in LANG says which languages it does
 have. A mistyped command (`dekko serach`) exits 2 with a suggestion.
@@ -101,16 +103,29 @@ current. On a large repo (5,000+ mapped files) both waits print a
 other read command does. A missing map is always announced, since the
 first build is a cold one. On any repo, a read command whose regen took
 longer than about 2 s says how long once it's done (`note: the stale
-map took 3.4 s to regenerate`).
+map took 3.4 s to regenerate`); so do `diff`, `affected` and `workset`
+when they write their re-map as the map.
 
 `diff`/`affected` compare at symbol-body-hash granularity, not a whole-file
 diff: an edit outside every symbol's body span (a trailing comment after the
 last function's closing brace, a blank line, a module-level comment) doesn't
 change any symbol's hash, so it won't show up as a changed symbol or trigger
-an impacted-test report. This is deliberate — comment/whitespace noise
-shouldn't spuriously flag every test in a file as impacted — but it's worth
-knowing before assuming a "no changes detected" result means the file itself
-is byte-identical to the compared rev.
+an impacted-test report. This is deliberate: comment and whitespace noise
+shouldn't flag every test in a file as impacted. When files changed but no
+symbol did, `diff`, `workset` and `affected` add that to their first line
+(`; 1 file changed, no symbol in it changed (comments, whitespace, or
+top-level code)`). A doc edit is named the same way, with the command that
+checks its links: ``; 1 doc changed: en/Home.md (`dekko docs --stale
+en/Home.md`)``. Past three docs the list ends `+N more` and the command checks
+every doc. Their `--json` carries `changed_files` (code files) and
+`changed_docs` (doc paths), `workset`'s under `seed`; a change that touches
+symbols keeps its usual first line and lists its docs in the JSON only.
+
+`diff`, `affected` and `workset` compare against git history, so they need
+a git work tree that tracks the mapped folder. Outside one, or in a folder
+its repository ignores (a nested checkout with a broken `.git`, say), they
+exit 2 with `dekko: <root> has no git history to compare against`. Such a
+map's `status` shows `commit no git`.
 
 `affected` reports test *files*: what a runner discovers by directory
 (`test/`, `tests/`, `__tests__/`, `spec/`, `specs/`, Maven's `src/test/`) or
@@ -168,18 +183,26 @@ same-named definitions the call matched. `--json` always carries
 
 `query type` covers parameter and return-type annotations at every
 function-shaped site: named functions and methods, and (TypeScript/TSX)
-the sites the map has no symbol for — a returned or callback arrow
+the sites the map has no symbol for: a returned or callback arrow
 function, a function-typed interface member, a `type Fn = (a: A) => B`
-alias, a method or overload signature, a class-field arrow. A site row
-prints its own file and line, what kind of site it is, and the
-enclosing definition (`app.ts:31  function type in Options  [param:
-config]`), or `(module level)` when there is none. It does not see
-struct/class **fields** typed with the target type, generic arguments,
-or JSX — those aren't function-shaped, so a clean result set from
-`query type` doesn't mean the type is otherwise unused. When it finds
-nothing but the type has callers or value references (built in a
-literal, stored in a field), the reply says so and points at `query
-callers <T>`.
+alias, a method or overload signature, a class-field arrow. It also
+lists every declared struct/class/interface **field** typed with the
+target, in every language (`main.go:8  field in Page  [field: Links]`;
+a type inferred from an initializer is not an annotation and is left
+out), and in TypeScript/TSX every other place a type is written: a
+variable annotation (`[annotation]`), an index signature or mapped
+type, a cast with `as`, `satisfies` or `<T>x` (`[cast]`), a type
+predicate `x is T` (`[predicate]`), a type alias body (`[alias]`), the
+type arguments of a call, `new` or heritage clause and a type
+parameter's constraint or default (`[generic]`), and a source-less
+`export type { T }` (`[export]`). A site row prints its own file and
+line, what kind of site it is, and the enclosing definition
+(`app.ts:31  function type in Options  [param: config]`), or `(module
+level)` when there is none. JSX and literals are not recorded, so a
+clean result set from `query type` doesn't mean the type is otherwise
+unused. When it finds nothing but the type has callers or value
+references (built in a literal or a construction), the reply says so
+and points at `query callers <T>`.
 Default matching is identifier-token based (`Config` matches
 `Optional[Config]`, `Vec<Config>`, `Config | None`, but not
 `ConfigManager`); pass `--exact` to match the stored type text
@@ -1196,8 +1219,9 @@ unchanged) controls which symbol kinds are scanned. `types` restricts the
 scan to classes/interfaces/enums/structs/records/traits/type-aliases
 (TS/TSX `type X = ...`) and additionally
 weighs heritage (`heritage_in` — implemented/extended by something else)
-and type-usage (used as a parameter/return type elsewhere, the same
-matching `query type` does) as evidence a type is alive — a called
+and type-usage (used as a parameter, return or field type elsewhere,
+or in TypeScript written anywhere `query type` lists, the same matching
+`query type` does) as evidence a type is alive: a called
 function's `calls_in`/`referenced_in` entry, which a type-definition
 rarely accumulates directly, isn't the only signal that matters for a
 type. `all` scans every symbol kind with every evidence source unioned
@@ -1205,10 +1229,11 @@ in, and shows a per-kind subtotal in its header
 (`dekko: 8 unused symbols (5 callables, 3 types)`); JSON output always
 carries a `"kind_totals"` field alongside `"results"`/`"meta"`. Type-mode
 inherits `unused`'s existing blind spots (dynamic dispatch/reflection,
-now also for types) plus `query type`'s own disclosed gap: a type used
-only as a struct/class **field**'s type — not a function parameter or
-return — is invisible to type-usage matching, since struct/class fields
-aren't extracted as their own symbols with a type. An exported/`pub`
+now also for types) plus `query type`'s own disclosed gaps (JSX, and
+outside TypeScript, a type written only in a local variable's
+annotation or a generic argument). A type's mention of its own name (a
+linked-list `next: Node` field, a recursive `type Json = string |
+Json[]`) is not evidence it is used. An exported/`pub`
 type with zero in-repo implementors or usages (a plausible public library
 surface) is still excluded via the same root check every other symbol
 kind already gets, not flagged as dead just because `--kinds` widened
@@ -2089,17 +2114,33 @@ which read docs.
 dekko query docs MapIndex            # which sections name this symbol
 dekko query docs src/app/walker.py   # ...this file, or anything defined in it
 dekko query docs src/app/            # ...any file under this folder
+dekko query docs docs/guides/        # ...and, for docs in it, the sections outside it that link in
 dekko query docs docs/guide.md#setup # the sections of other docs that link to this heading
 dekko query refs README.md           # every code reference in a doc, by section
 dekko query refs README.md#install   # ...one section, by heading text or GitHub anchor
 dekko docs --stale                   # references that point at nothing now
 ```
 
-A `#heading` matches the heading text, its GitHub anchor, or the text
-after a leading emoji or symbol, so `#license` finds `📜 License`. A
-heading that matches nothing lists the doc's headings. A name with no
-extension that matches no symbol but is a doc's file name
-(`query docs CONTRIBUTING`) points at that doc.
+A `#heading` matches the heading text, its explicit `{#id}`, its
+GitHub anchor, or either of those after a leading emoji or symbol, so
+`#license` finds `📜 License` and `#quick-start` finds `🚀 Quick
+Start`. A heading that matches nothing lists the doc's headings. A
+name with no extension that matches no symbol but is a doc's file name
+(`query docs CONTRIBUTING`) points at that doc, and one that is a
+heading's text (`query docs "Quick Start"`) names the `doc#heading` to
+ask for. A bare name is a symbol first; when no symbol has it and it
+is a folder (`query docs src`), it answers as `src/`, and when a
+symbol does, the reply adds `also a folder: src/`.
+
+On a folder, `query docs` lists the sections that name a file under
+it, then the sections of docs outside the folder that link to a doc
+under it, each with the docs it links to; a header line counts those.
+Links between docs inside the folder are its own structure and are
+left out. `--json` puts the link rows under `linked_from`.
+
+`query symbol`, `callers`, `callees` (and `trace`, `workset`,
+`context`) on an indexed doc path say it is a doc and name `query
+refs` and `query docs`, rather than listing unrelated symbols; exit 3.
 
 Every match has a tier:
 
@@ -2151,7 +2192,10 @@ removed function. Changelogs and release notes (`CHANGELOG*`,
 `RELEASE*`, `HISTORY*` and similar, or anything under a folder named
 that way, such as `Release notes/`) cite old paths on purpose, so they
 are skipped unless you pass `--all`. Pass paths to check only some
-docs: `dekko docs --stale docs/`.
+docs: `dekko docs --stale docs/`. A path is read as `outline` reads
+one (absolute, `./`, doubled slashes); a path outside the repository,
+or one with no indexed doc at or under it, exits 3, so a typo in a CI
+gate fails instead of passing on zero docs.
 
 The first line counts what was found:
 
@@ -2168,7 +2212,8 @@ about 5,000 tokens by default; the footer then says `raise --budget`.
 - `--limit N` lists at most N references; `--limit 0` prints only the
   header and footer.
 - `--kind KIND[,KIND...]` keeps only some reasons: `missing`,
-  `no-heading`, `no-member`, `past-end`, `moved`. The header, JSON and
+  `no-heading`, `no-member`, `past-end`, `moved` (or `heading`,
+  `anchor` and `member`, as the rows say them). The header, JSON and
   exit code then describe only those, so `docs --stale --kind missing`
   gates CI on broken paths alone.
 
@@ -2217,7 +2262,8 @@ run `git add -f .dekko/.staleignore` once.
 
 `docs --stale` exits 0 when nothing is stale and 1 when something is,
 even when a cap hides the rows, so it works as a CI check. It exits 2 when the map was built before
-docs were indexed and `--no-regen` kept it from rebuilding.
+docs were indexed and `--no-regen` kept it from rebuilding, and 3 when
+a path it was given is outside the repository or holds no indexed doc.
 
 ### Links between docs
 
@@ -2299,9 +2345,10 @@ code references counts the doc's links to other docs.
 line that links onward; `trace A A` prints the one doc. When there is
 no path and one end explains it, the reply says so: `(A links to no
 other doc)` or `(no doc links to B)`. An end written as a doc path
-that isn't indexed exits 3 with the closest doc names. A broken link from a doc in a `test/`,
-`tests/` or `__tests__/` folder is never reported, since test fixtures
-break links on purpose. Spec and test-plan folders (`specs/`,
+that isn't indexed exits 3 with the closest doc names. A broken link or a missing name
+from a doc in a `test/`, `tests/`, `__tests__/`, `fixtures/` or
+`__fixtures__/` folder is never reported, since test fixtures break
+them on purpose. Spec and test-plan folders (`specs/`,
 `docs/testing/`) are ordinary docs. Docs in test folders also stay
 out of doc communities unless you pass `--tests`.
 
@@ -2376,6 +2423,19 @@ a fresh map, which is what a bare `workset`/`affected`/`diff` sees
 right after a commit or checkout: the old side would only rebuild
 what's already on disk, so both sides come from the current map, no
 old-side reparse runs, and no rev-cache entry is written.
+
+The same holds once you edit, as long as the map was built from a
+clean tree (no change to a tracked file; dekko records this in the
+map's provenance as `git_clean`) and the rev is the map's own commit,
+the default. The map on disk is then that commit's snapshot, so a
+stale `diff`, `affected` or `workset` takes it as the old side instead
+of exporting and re-mapping the commit, and saves it to the rev-cache.
+dekko first checks that every source file the map holds is tracked
+at that commit and that every source file changed since the map still
+matches the commit; any doubt falls back to the export. Docs don't
+count, since they never reach the comparison, so an untracked or
+edited Markdown file doesn't block this. A map built with edits to a
+tracked file is never used this way.
 
 When the old side does have to be built, it reuses the working tree's
 cached call resolution for every file the difference between the rev

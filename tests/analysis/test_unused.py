@@ -1,5 +1,6 @@
 """The unused command: root rules, used-via-container, exit codes."""
 
+import importlib.util
 import json
 import time
 
@@ -1845,3 +1846,155 @@ def test_unused_never_lists_a_cpp_alias(
     names = {s.qualname for s in unused.find_unused(idx, (), "all")}
     assert "Dead" in names
     assert "Nobody" not in names
+
+
+TS_TYPE_MENTIONS = {
+    "a.ts": (
+        "interface LocalT { a: number }\n"
+        "interface FieldT { b: number }\n"
+        "type CastT = { c: number };\n"
+        "interface PredT { d: number }\n"
+        "type Inner = { e: number };\n"
+        "type Outer = Inner & { f: number };\n"
+        "interface GenT { g: number }\n"
+        "type ExportedT = { h: number };\n"
+        "interface Dead { z: number }\n"
+        "interface SelfRef { next: SelfRef | null }\n"
+        "type Json = string | Json[];\n"
+        "class Holder { field: FieldT | undefined }\n"
+        "function isPred(x: unknown): x is PredT { return x !== null }\n"
+        "function run(backoff: unknown): Outer {\n"
+        "  const local: LocalT = { a: 1 };\n"
+        "  const c = backoff as unknown as CastT;\n"
+        "  const m = new Map<string, GenT>();\n"
+        "  isPred(c);\n"
+        "  new Holder();\n"
+        "  return { e: 1, f: 2 };\n"
+        "}\n"
+        "export type { ExportedT };\n"
+        "run();\n"
+    ),
+}
+
+
+def test_ts_types_written_outside_signatures_are_used(
+    make_mapped_repo: RepoFactory, capsys: pytest.CaptureFixture
+) -> None:
+    root = make_mapped_repo(TS_TYPE_MENTIONS)
+    cli.main(["unused", "--root", str(root), "--json"])
+    flagged = {r["id"] for r in json.loads(capsys.readouterr().out)["results"]}
+    assert flagged == {"a.ts::Dead", "a.ts::SelfRef", "a.ts::Json"}
+
+
+def test_a_type_used_only_as_a_field_type_is_used(
+    make_mapped_repo: RepoFactory, capsys: pytest.CaptureFixture
+) -> None:
+    root = make_mapped_repo(
+        {
+            "main.rs": (
+                "struct Handler { n: u8 }\n"
+                "struct Holder { handler: Handler }\n"
+                "struct Node { next: Option<Box<Node>> }\n"
+                "fn main() {}\n"
+            )
+        }
+    )
+    cli.main(["unused", "--root", str(root), "--kinds", "types", "--json"])
+    flagged = {r["id"] for r in json.loads(capsys.readouterr().out)["results"]}
+    assert flagged == {"main.rs::Holder", "main.rs::Node"}
+
+
+PY_CLASS_ATTRIBUTES = {
+    "status.py": (
+        "class Status:\n"
+        "    passed = 1\n"
+        "\n"
+        "class Other:\n"
+        "    x = 2\n"
+        "\n"
+        "class DeadPy:\n"
+        "    y = 3\n"
+        "\n"
+        "LIMIT = 4\n"
+        "\n"
+        "def train():\n"
+        "    return 1\n"
+    ),
+    "pkg/__init__.py": "",
+    "pkg/train.py": "FLAGS = None\n",
+    "main.py": (
+        "from status import LIMIT, Status, Other\n"
+        "from pkg import train\n"
+        "\n"
+        "def run(v=Other.x, n: int = LIMIT):\n"
+        "    train.FLAGS = 1\n"
+        "    return Status.passed\n"
+        "\n"
+        "if __name__ == '__main__':\n"
+        "    run()\n"
+    ),
+}
+
+
+def test_python_class_read_through_its_attributes_is_used(
+    make_mapped_repo: RepoFactory, capsys: pytest.CaptureFixture
+) -> None:
+    root = make_mapped_repo(PY_CLASS_ATTRIBUTES)
+    cli.main(["unused", "--root", str(root), "--kinds", "all", "--json"])
+    flagged = {r["id"] for r in json.loads(capsys.readouterr().out)["results"]}
+    assert "status.py::Status" not in flagged
+    assert "status.py::Other" not in flagged
+    assert "status.py::LIMIT" not in flagged
+    assert "status.py::DeadPy" in flagged
+    # ``train.FLAGS`` reads the imported module, not the function.
+    assert "status.py::train" in flagged
+
+
+def test_default_values_are_references(
+    make_mapped_repo: RepoFactory, capsys: pytest.CaptureFixture
+) -> None:
+    root = make_mapped_repo(
+        {
+            "a.ts": (
+                "const DEFAULT_BACKOFF = 1;\n"
+                "const DEFAULT_VISIBLE = 2;\n"
+                "const DEFAULT_B = 3;\n"
+                "const DEAD_TS = 4;\n"
+                "function run(backoff = DEFAULT_BACKOFF) { return backoff }\n"
+                "function show({ n = DEFAULT_VISIBLE, a: b = DEFAULT_B }) {\n"
+                "  return n + b;\n"
+                "}\n"
+                "run();\n"
+                "show({});\n"
+            ),
+            "b.js": (
+                "const DEFAULT_SIZE = 1;\n"
+                "function grow(size = DEFAULT_SIZE) { return size }\n"
+                "grow();\n"
+            ),
+        }
+    )
+    cli.main(["unused", "--root", str(root), "--kinds", "all", "--json"])
+    flagged = {r["id"] for r in json.loads(capsys.readouterr().out)["results"]}
+    assert flagged == {"a.ts::DEAD_TS"}
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("tree_sitter_language_pack") is None,
+    reason="Tier-2 grammar pack not installed (dekko[all])",
+)
+def test_bash_function_run_by_trap_is_used(
+    make_mapped_repo: RepoFactory, capsys: pytest.CaptureFixture
+) -> None:
+    root = make_mapped_repo(
+        {
+            "b.sh": (
+                "cleanup() {\n  echo hi\n}\n"
+                "deadfn() {\n  echo no\n}\n"
+                "trap cleanup EXIT\n"
+            )
+        }
+    )
+    cli.main(["unused", "--root", str(root), "--json"])
+    flagged = {r["id"] for r in json.loads(capsys.readouterr().out)["results"]}
+    assert flagged == {"b.sh::deadfn"}

@@ -1304,6 +1304,9 @@ def _emit(
 def _dangle(
     index: DocIndex, at: int, cand: Candidate, why: str, now: str | None
 ) -> None:
+    if doc_edges.is_test_doc(index.sections[at].path):
+        # Test fixtures cite missing files and names on purpose.
+        return
     index.dangling.append(
         DocDangling(at, cand.line, cand.text, cand.kind, why, now)
     )

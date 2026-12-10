@@ -182,8 +182,10 @@ class Symbol:
             limit dekko applies (``public``, ``protected``, Kotlin
             ``internal``, a member of an anonymous or local class, and
             every other language and kind). TypeScript: ``"private"``
-            for a method marked ``private``. The resolver vetoes a pick
-            the call site can't reach.
+            for a method marked ``private``. C++: ``"private"`` for a
+            definition with internal linkage (``static``, or in an
+            unnamed namespace) outside any class body. The resolver
+            vetoes a pick the call site can't reach.
         fields: The fields a type declares, in source order. Only
             type-kind symbols (``TYPE_KINDS``) carry them; the resolver
             walks a chained receiver (``self.hub.call()``) through them.
@@ -635,7 +637,7 @@ class Submodule:
 
 @dataclass
 class TypeUse:
-    """A type annotation on a function-shaped node the map never names.
+    """A type written where no symbol's signature or field holds it.
 
     ``Symbol.params``/``Symbol.returns`` hold the annotations of the
     definitions the extractor turns into symbols. Every other
@@ -646,9 +648,13 @@ class TypeUse:
     ``dekko query type`` could not see a type used only there. One
     record per typed parameter and per return type, kept flat so the
     read side matches it with the same token rule it applies to a
-    symbol's own signature. Like ``EnvRead``, this is a fully known
-    fact at extraction time: no resolver pass touches it and the
-    type text is never turned into an edge.
+    symbol's own signature. The same record holds a type written
+    outside any signature (TS only): a variable annotation, a cast, a
+    type predicate, an alias body, the type arguments of a call,
+    construction or heritage clause, a type parameter's constraint or
+    default, and an ``export type { X }`` item. Like ``EnvRead``, this
+    is a fully known fact at extraction time: no resolver pass touches
+    it and the type text is never turned into an edge.
 
     Attributes:
         owner_id: Symbol id of the innermost enclosing definition, or
@@ -657,11 +663,15 @@ class TypeUse:
         line: 1-based line of the parameter or return type.
         site: Node type of the function-shaped owner
             (``"arrow_function"``, ``"function_type"``,
-            ``"method_signature"``, ...), kept for disclosure so a
-            row can say what kind of site it is.
-        usage: ``"param"`` or ``"return"``.
+            ``"method_signature"``, ...), or of the construct that
+            writes a mention (``"variable_declarator"``,
+            ``"as_expression"``, ...), kept for disclosure so a row
+            can say what kind of site it is.
+        usage: ``"param"`` or ``"return"``; for a mention,
+            ``"annotation"``, ``"cast"``, ``"predicate"``, ``"alias"``,
+            ``"generic"`` or ``"export"``.
         param_name: The parameter's display name (as ``Param.name``),
-            or ``None`` for a return-type record.
+            or ``None`` for a return-type record or a mention.
         type: The annotation text, normalized the way ``Param.type``
             and ``Symbol.returns`` are (leading ``:`` stripped).
     """

@@ -138,6 +138,7 @@ def extract_file(root: Path, rel: str, spec: LanguageSpec) -> FileMap:
         _collect_cpp_decls(tree.root_node) if spec.name == "cpp" else []
     )
     type_uses = _collect_type_uses(spec, tree.root_node, rel, defs)
+    type_uses += _collect_type_mentions(spec, tree.root_node, rel, defs)
     submodules = (
         rust_cfg.collect_submodules(tree.root_node, rel)
         if spec.name == "rust"
@@ -818,6 +819,7 @@ def _jvm_visibility(language: str, def_node: Node) -> str | None:
     Kotlin: ``"private"`` when the declaration or any enclosing class
     or object is ``private``. TypeScript: ``"private"`` for a method
     marked ``private`` (an ES ``#name`` is its own symbol name instead).
+    C++: ``"private"`` for a definition with internal linkage.
 
     Args:
         language: The file's language name.
@@ -836,7 +838,35 @@ def _jvm_visibility(language: str, def_node: Node) -> str | None:
         return "private" if _kotlin_private_scope(def_node) else None
     if language in ("typescript", "tsx") and _ts_private_method(def_node):
         return "private"
+    if language == "cpp" and _cpp_internal_linkage(def_node):
+        return "private"
     return None
+
+
+def _cpp_internal_linkage(def_node: Node) -> bool:
+    """Whether a C++ definition outside any class body is ``static`` or
+    sits in an unnamed namespace, so no other translation unit can name
+    it.
+
+    An unnamed namespace holding a parse error isn't trusted: error
+    recovery can run it past its closing brace and take in the file's
+    public functions.
+    """
+    node = def_node.parent
+    while node is not None:
+        if node.type == "field_declaration_list":
+            return False
+        if (
+            node.type == "namespace_definition"
+            and node.child_by_field_name("name") is None
+        ):
+            return not node.has_error
+        node = node.parent
+
+    return any(
+        c.type == "storage_class_specifier" and _text(c) == "static"
+        for c in def_node.children
+    )
 
 
 def _ts_private_method(def_node: Node) -> bool:
@@ -1995,7 +2025,9 @@ def _tag_call_scope(
         and call.bound in ("local", None)
         and call.receiver
     ):
-        call.receiver_type = local_types.receiver_type(call, node)
+        call.receiver_type = _js_cast_receiver_type(
+            node
+        ) or local_types.receiver_type(call, node)
     elif spec.name == "rust" and node.type == "field_expression":
         call.receiver_type = _rust_number_type(
             node.child_by_field_name("value")
@@ -2418,6 +2450,19 @@ def _js_value_type(value: Node | None) -> str | None:
             return _JS_FETCH_TYPE
 
     return None
+
+
+def _js_cast_receiver_type(callee: Node) -> str | None:
+    """The type a parenthesized JS/TS receiver names, read as an
+    initializer is (``_js_value_type``): ``(x as Blob).text()`` gives
+    ``Blob``."""
+    if callee.type != "member_expression":
+        return None
+    receiver = callee.child_by_field_name("object")
+    if receiver is None or receiver.type != "parenthesized_expression":
+        return None
+
+    return _js_value_type(receiver)
 
 
 def _js_fetch_is_global(
@@ -6639,6 +6684,72 @@ def _collect_type_uses(
                     usage="return",
                     param_name=None,
                     type=returns,
+                )
+            )
+    return out
+
+
+# Alias bodies already recorded elsewhere: an object type's members are
+# the alias's fields, a function type's parameter list is a type use.
+_FIELD_OR_SIGNATURE_BODIES = frozenset({"object_type", "function_type"})
+
+# Nodes between a mentioned type and the construct that writes it; the
+# record's ``site`` is the first ancestor past them.
+_TYPE_MENTION_WRAPPERS = frozenset(
+    {
+        "type_annotation",
+        "type_arguments",
+        "generic_type",
+        "type_predicate",
+        "constraint",
+        "default_type",
+        "type_parameter",
+        "type_parameters",
+        "export_specifier",
+        "export_clause",
+        "mapped_type_clause",
+    }
+)
+
+
+def _collect_type_mentions(
+    spec: LanguageSpec,
+    root: Node,
+    rel: str,
+    defs: list[tuple[Node, Symbol]],
+) -> list[TypeUse]:
+    """Types written outside any signature or field, one record each.
+
+    ``spec.type_mention_query`` names each capture after the
+    ``TypeUse.usage`` it becomes (a variable annotation, a cast, an
+    alias body, ...). An alias whose body is an object or function type
+    records nothing: its members are already the alias's
+    ``Symbol.fields``, its parameters a ``_collect_type_uses`` record.
+    """
+    if spec.type_mention_query is None:
+        return []
+    spans = [(node.start_byte, node.end_byte, sym) for node, sym in defs]
+    out: list[TypeUse] = []
+    for _, caps in _run_query(spec.grammar, spec.type_mention_query, root):
+        for usage, nodes in caps.items():
+            node = nodes[0]
+            if usage == "alias" and node.type in _FIELD_OR_SIGNATURE_BODIES:
+                continue
+            site = node.parent
+            while site is not None and site.type in _TYPE_MENTION_WRAPPERS:
+                site = site.parent
+            if site is None or site.type == "ERROR":
+                continue
+            enclosing = _enclosing(spans, node.start_byte)
+            out.append(
+                TypeUse(
+                    owner_id=enclosing.id if enclosing else None,
+                    path=rel,
+                    line=node.start_point[0] + 1,
+                    site=site.type,
+                    usage=usage,
+                    param_name=None,
+                    type=_text(node),
                 )
             )
     return out

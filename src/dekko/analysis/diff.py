@@ -17,6 +17,7 @@ import hashlib
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -60,6 +61,10 @@ DEFAULT_BUDGET = 4000
 # where this was actually noticeable), so the note only fires where
 # it's likely to matter.
 _SEQUENTIAL_DISCLOSURE_THRESHOLD = 5000
+
+# Past this many files moved since the map, reading each one at the
+# old rev stops being cheaper than exporting it.
+_MAP_AS_OLD_SIDE_MAX_MOVED = 500
 
 # How often to re-check the rev-cache while another
 # process is already building the old-side snapshot for the same SHA,
@@ -165,6 +170,11 @@ def _body_hashes_for_path(
         )
     except OSError:
         return {s.id: "" for s in syms}
+    return _hash_bodies(lines, syms)
+
+
+def _hash_bodies(lines: list[str], syms: list[Symbol]) -> dict[str, str]:
+    """Hash each symbol's lines out of one file's ``lines``."""
     out: dict[str, str] = {}
     for s in syms:
         body = "\n".join(lines[s.start_line - 1 : s.end_line])
@@ -470,21 +480,6 @@ def old_snapshot(
     )
 
 
-def _is_git_repo(root: Path) -> bool:
-    """Whether ``root`` is inside a git work tree."""
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--git-dir"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-
-    return proc.returncode == 0
-
-
 def check_rev(root: Path, rev: str, hint: str = "") -> bool:
     """Whether an explicit ``rev`` resolves, saying why on stderr if not.
 
@@ -504,7 +499,7 @@ def check_rev(root: Path, rev: str, hint: str = "") -> bool:
     """
     if revcache.resolve_sha(root, rev) is not None:
         return True
-    if not _is_git_repo(root):
+    if not walker.git_owns(root):
         message = f"cannot resolve git rev '{rev}': not a git repository"
     else:
         message = f"unknown git rev '{rev}'"
@@ -584,6 +579,9 @@ def snapshot_pair(
     of ``target_rev`` is skipped: it could only rebuild what is
     already on disk. No rev-cache entry is written on that path, since
     the rev-cache only holds snapshots built from the commit itself.
+    A stale map built from a clean tree at ``target_rev`` is that
+    commit's snapshot too, and serves as the old side without an
+    export (see ``_old_side_from_map``).
 
     A stale map's new side is re-mapped in memory. With ``persist``,
     that re-map is also written as the map (see ``_persist_hook``), so
@@ -602,9 +600,18 @@ def snapshot_pair(
             ``--no-regen`` path) leaves the map on disk untouched.
 
     Returns:
-        ``(old, new)``, or ``None`` when ``target_rev`` can't be
-        exported (the reason is printed to stderr first).
+        ``(old, new)``, or ``None`` when ``root`` has no git history
+        or ``target_rev`` can't be exported (the reason is printed to
+        stderr first).
     """
+    if not walker.git_owns(root):
+        print(
+            f"dekko: {root} has no git history to compare against "
+            "(not in a git work tree, or its repository ignores it)",
+            file=sys.stderr,
+        )
+        return None
+
     if current.fresh:
         _forget_new_side(root)
         if worktree_matches_rev(root, target_rev):
@@ -619,23 +626,25 @@ def snapshot_pair(
     # Parsed at most once, and only if a side actually extracts: a
     # rev-cache hit with a fresh index needs neither side's cache.
     load_cache = memoize(lambda: cache_mod.load(root))
-    try:
-        old = old_snapshot(
-            root,
-            target_rev,
-            subpath,
-            excludes,
-            max_file_size,
-            load_cache,
-            jobs=jobs,
-            follow_symlinks=follow_symlinks,
-        )
-    except ExportError as exc:
-        print(
-            f"dekko: cannot export git rev '{target_rev}': {exc}",
-            file=sys.stderr,
-        )
-        return None
+    old = _old_side_from_map(root, target_rev, current)
+    if old is None:
+        try:
+            old = old_snapshot(
+                root,
+                target_rev,
+                subpath,
+                excludes,
+                max_file_size,
+                load_cache,
+                jobs=jobs,
+                follow_symlinks=follow_symlinks,
+            )
+        except ExportError as exc:
+            print(
+                f"dekko: cannot export git rev '{target_rev}': {exc}",
+                file=sys.stderr,
+            )
+            return None
 
     new = _recall_new_side(root, current)
     if new is not None:
@@ -645,6 +654,7 @@ def snapshot_pair(
     # Hashed before the new side reads a byte: see _NewSideMemo. A
     # written re-map needs no memo: the next call finds the map fresh.
     changes = None if on_remap else _memo_changes(root, current)
+    start = time.perf_counter()
     new = snapshot_new_side(
         root,
         subpath,
@@ -657,9 +667,116 @@ def snapshot_pair(
         fresh=current.fresh,
         on_remap=on_remap,
     )
+    if on_remap is not None and not current.fresh:
+        repo_ops.note_regen_time(time.perf_counter() - start)
+
     if changes is not None:
         _remember_new_side(root, changes, new)
     return old, new
+
+
+def _old_side_from_map(
+    root: Path, target_rev: str, current: repo_ops.CurrentSide
+) -> Snapshot | None:
+    """A stale map as ``target_rev``'s snapshot, or ``None`` if unproven.
+
+    A map built from a clean tree at ``target_rev`` holds what exporting
+    and re-mapping that commit would build, so this skips the export,
+    which costs about a full ``dekko map`` on a large repo. Proof: the
+    same dekko build recorded ``git_clean`` at that commit, every file
+    code file the map holds is tracked there, and every code file that
+    moved since the map still matches the commit in the map's recorded
+    hash. Docs never reach the snapshot, so an untracked or edited doc
+    doesn't block this. Moved files' bodies are hashed from the
+    commit's content. The result is saved to the rev-cache like an
+    exported one.
+    """
+    prov = current.provenance
+    freshness = current.freshness
+    if (
+        not prov.get("git_clean")
+        or freshness is None
+        or freshness.reason != "content"
+        or freshness.process_outdated
+    ):
+        return None
+    sha = revcache.resolve_sha(root, target_rev)
+    if (
+        sha is None
+        or sha != prov.get("git_commit")
+        or revcache.has_entry(root, sha)
+    ):
+        return None
+    old_text = _moved_code_at(root, sha, prov, freshness)
+    if old_text is None:
+        return None
+    index = mapfile.load_map(root)
+    if index is None or index.provenance != prov:
+        return None  # rewritten since its provenance was judged
+    snap = snapshot_from_index(index, root)
+    for rel, data in old_text.items():
+        lines = data.decode("utf-8", errors="replace").splitlines()
+        snap.body.update(
+            _hash_bodies(lines, index.symbols_by_path.get(rel, []))
+        )
+    revcache.save(root, sha, snap)
+    return snap
+
+
+def _moved_code_at(
+    root: Path, sha: str, prov: dict, freshness: mapfile.Freshness
+) -> dict[str, bytes] | None:
+    """Each moved code file's content at ``sha``, or ``None`` on a doubt.
+
+    ``None`` unless every code file the map recorded is tracked at
+    ``sha`` and every moved one still has, at ``sha``, the hash the map
+    recorded. A file new since the map and absent from ``sha`` is
+    skipped.
+    """
+    moved = [*freshness.added, *freshness.removed, *freshness.changed]
+    if len(moved) > _MAP_AS_OLD_SIDE_MAX_MOVED:
+        return None
+    recorded: dict[str, str] = prov.get("files", {})
+    docs = prov.get("doc_files", {})
+    tracked = tracked_at_rev(root, sha)
+    if tracked is None or not recorded.keys() <= set(tracked):
+        return None
+    old_text: dict[str, bytes] = {}
+    for rel in moved:
+        if rel in docs:
+            continue
+        data = _content_at(root, sha, rel)
+        if data is None and rel not in recorded:
+            continue  # new since the map, and not in the commit either
+        if data is None or _short_hash(data) != recorded.get(rel):
+            return None
+        old_text[rel] = data
+    return old_text
+
+
+def _short_hash(data: bytes) -> str:
+    """The content hash a map records for a file (see ``mapfile``)."""
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def _content_at(root: Path, sha: str, rel: str) -> bytes | None:
+    """``rel``'s content at ``sha`` as a checkout writes it, or ``None``."""
+    try:
+        proc = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(root),
+                "cat-file",
+                "--filters",
+                f"{sha}:./{rel}",
+            ],
+            capture_output=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout if proc.returncode == 0 else None
 
 
 def _persist_hook(
@@ -1037,25 +1154,35 @@ def _maybe_warn_sequential(jobs: int, candidates: list[str] | None) -> None:
     print(message, file=sys.stderr)
 
 
-def changed_source_paths(root: Path, rev: str) -> list[str] | None:
-    """Mappable files that differ between ``rev`` and the working tree.
+def changed_paths(root: Path, rev: str) -> tuple[list[str], list[str]] | None:
+    """Code files and docs that differ between ``rev`` and the working tree.
 
     Tracked changes (staged or not) plus untracked files git doesn't
-    ignore, kept to the files a grammar maps. ``affected`` uses the
-    count to tell "nothing changed" from "a file changed but none of
-    its symbols did" (a comment, whitespace, top-level code).
+    ignore, outside dekko's own dir (its ``MAP.md`` is not a doc). The
+    code list keeps the files a grammar maps; the doc list the
+    Markdown/RST files. Used to tell "nothing changed" from "a file
+    changed but none of its symbols did" (a comment, whitespace,
+    top-level code, or a doc).
 
     Args:
         root: Repository root.
         rev: The old side's rev.
 
     Returns:
-        Repo-relative paths, or ``None`` when git can't answer.
+        ``(code, docs)`` as sorted repo-relative paths, or ``None`` when
+        git can't answer.
     """
     paths: set[str] = set()
     for args in (
-        ["diff", "--name-only", "-z", rev, "--"],
-        ["ls-files", "--others", "--exclude-standard", "-z"],
+        ["diff", "--name-only", "-z", rev, "--", ":(exclude).dekko"],
+        [
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            ":(exclude).dekko",
+        ],
     ):
         try:
             proc = subprocess.run(
@@ -1070,12 +1197,45 @@ def changed_source_paths(root: Path, rev: str) -> list[str] | None:
         text = proc.stdout.decode("utf-8", errors="replace")
         paths.update(p for p in text.split("\0") if p)
 
-    return sorted(
+    code = sorted(
         p
         for p in paths
         if languages.spec_for_path(p) is not None
         or languages.tier2_grammar_for_path(p) is not None
     )
+    docs = sorted(
+        p for p in paths if p.lower().endswith(walker.DOC_EXTENSIONS)
+    )
+    return code, docs
+
+
+_NOTE_DOCS_SHOWN = 3
+
+
+def unchanged_note(files: int, docs: list[str]) -> str | None:
+    """What changed when no symbol did, or ``None`` when nothing did.
+
+    ``files`` counts changed code files; ``docs`` lists changed docs,
+    each named with the ``docs --stale`` call that checks its links.
+    """
+    parts = []
+    if files:
+        noun, pronoun = ("file", "it") if files == 1 else ("files", "them")
+        parts.append(
+            f"{files} {noun} changed, no symbol in {pronoun} changed "
+            "(comments, whitespace, or top-level code)"
+        )
+    if docs:
+        shown = docs[:_NOTE_DOCS_SHOWN]
+        names = ", ".join(shown)
+        if len(docs) > len(shown):
+            names += f", +{len(docs) - len(shown)} more"
+        # Past the cap, check every doc rather than an arbitrary few.
+        targets = shown if len(docs) == len(shown) else []
+        command = " ".join(["dekko docs --stale", *map(shlex.quote, targets)])
+        noun = "doc" if len(docs) == 1 else "docs"
+        parts.append(f"{len(docs)} {noun} changed: {names} (`{command}`)")
+    return "; ".join(parts) or None
 
 
 def tracked_at_rev(root: Path, rev: str) -> list[str] | None:
@@ -1308,7 +1468,11 @@ def _ordered_deltas(result: DiffResult) -> list[tuple[str, SymbolDelta]]:
     ]
 
 
-def _render_json(result: DiffResult, budget: int | None) -> None:
+def _render_json(
+    result: DiffResult,
+    budget: int | None,
+    changed: tuple[list[str], list[str]] | None = None,
+) -> None:
     """``render``'s JSON form, with the budget applied across all three
     lists in ``_ordered_deltas`` order."""
     ordered = _ordered_deltas(result)
@@ -1319,6 +1483,8 @@ def _render_json(result: DiffResult, budget: int | None) -> None:
     for (marker, _), entry in zip(ordered[: len(kept)], entries):
         doc[key[marker]].append(entry)
     doc["meta"] = meter.as_dict()
+    if changed is not None:
+        doc["changed_files"], doc["changed_docs"] = len(changed[0]), changed[1]
     print(json.dumps(doc, indent=2))
 
 
@@ -1327,6 +1493,7 @@ def render(
     as_json: bool,
     limit: int,
     budget: int | None = DEFAULT_BUDGET,
+    changed: tuple[list[str], list[str]] | None = None,
 ) -> None:
     """Emit a diff result as text or JSON.
 
@@ -1337,13 +1504,21 @@ def render(
         budget: Approximate token budget for the symbol rows; ``0`` or
             ``None`` for no cap. A diff across hundreds of commits
             printed megabytes before there was one.
+        changed: ``changed_paths``'s code files and docs, when known,
+            so a result with no symbol change can say what did change.
     """
     if as_json:
-        _render_json(result, budget)
+        _render_json(result, budget, changed)
         return
 
     if result.empty():
-        print(f"dekko: no symbol changes vs {result.rev[:12]}")
+        line = f"dekko: no symbol changes vs {result.rev[:12]}"
+        note = (
+            unchanged_note(len(changed[0]), changed[1])
+            if changed is not None
+            else None
+        )
+        print(f"{line}; {note}" if note else line)
         return
 
     header = (
@@ -1400,5 +1575,5 @@ def run(
 
     old, new = pair
     result = compare(target_rev, old, new)
-    render(result, as_json, limit, budget)
+    render(result, as_json, limit, budget, changed_paths(root, target_rev))
     return EXIT_SAME if result.empty() else EXIT_DIFFERENT

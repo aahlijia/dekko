@@ -26,6 +26,7 @@ from dekko.classify import is_test_path
 from dekko.core.doc_edges import DocEdge, is_test_doc
 from dekko.core.docs import DocDangling, DocLink, DocSection
 from dekko.core.model import (
+    TYPE_KINDS,
     CallGraph,
     CatchSite,
     EnvRead,
@@ -653,13 +654,14 @@ def compute_provenance(
         JSON-serializable provenance dict.
     """
     denom = len(graph.edges) + len(graph.ambiguous)
+    commit = _git_commit(root)
     return {
         # The *loaded* identity, not a live dist-info read: a
         # long-lived process must never stamp a version it isn't
         # running (see ``selfcheck``).
         "tool_version": selfcheck.loaded_version(),
         "spec_hash": selfcheck.loaded_spec(),
-        "git_commit": _git_commit(root),
+        "git_commit": commit,
         "subpath": subpath,
         "excludes": list(excludes),
         "max_file_size": max_file_size,
@@ -668,6 +670,8 @@ def compute_provenance(
         "stat": {rel: _stat_sig(root / rel) for rel in paths},
         "doc_files": {rel: _file_hash(root / rel) for rel in doc_paths},
         "doc_stat": {rel: _stat_sig(root / rel) for rel in doc_paths},
+        # After the hashes, so an edit made while they were read shows.
+        "git_clean": _git_clean(root, commit),
         "unsupported": _unsupported_summary(skipped),
         "build_scripts": _build_script_summary(skipped),
         "vendored_excluded": _vendored_summary(skipped),
@@ -682,6 +686,8 @@ def compute_provenance(
 
 def _git_commit(root: Path) -> str | None:
     """Return the HEAD commit of the repo at root, or ``None``."""
+    if not walker.git_owns(root):
+        return None
     try:
         proc = subprocess.run(
             ["git", "-C", str(root), "rev-parse", "HEAD"],
@@ -694,6 +700,45 @@ def _git_commit(root: Path) -> str | None:
     if proc.returncode != 0:
         return None
     return proc.stdout.strip()
+
+
+def _git_clean(root: Path, commit: str | None) -> bool:
+    """Whether ``root``'s tracked files all match ``commit`` right now.
+
+    Lets ``diff`` take a stale map as ``commit``'s own snapshot instead
+    of exporting and re-mapping it. Untracked files are not checked
+    here (``git status`` would walk every untracked folder on each
+    map); ``diff`` compares the map's file list with the commit's.
+    """
+    if commit is None:
+        return False
+    try:
+        proc = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(root),
+                "status",
+                "--porcelain=v2",
+                "--branch",
+                "--untracked-files=no",
+                "--",
+                ".",
+                ":(exclude).dekko",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if proc.returncode != 0:
+        return False
+    lines = proc.stdout.splitlines()
+    # HEAD may have moved since ``commit`` was read.
+    return f"# branch.oid {commit}" in lines and all(
+        line.startswith("#") for line in lines
+    )
 
 
 def _file_hash(path: Path) -> str:
@@ -2171,8 +2216,34 @@ def index_from_maps(
     _index_throws_catches(index, graph)
     _index_env_reads(index, graph)
     _index_reads(index, graph)
-    index.type_uses = [t for fm in files for t in fm.type_uses]
+    index.type_uses = kept_type_uses(files)
     return index
+
+
+_SIGNATURE_USAGES = frozenset({"param", "return"})
+_TYPE_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def kept_type_uses(files: list[FileMap]) -> list[TypeUse]:
+    """Every signature ``TypeUse``, and each mention naming a repo type.
+
+    A cast to ``string`` or an annotation naming only outside types
+    answers no question about this repo's types, and keeping them all
+    grows ``map.json`` by about a tenth on a large TS repo.
+    """
+    names = {
+        sym.name
+        for fm in files
+        for sym in fm.symbols
+        if sym.kind in TYPE_KINDS
+    }
+    return [
+        use
+        for fm in files
+        for use in fm.type_uses
+        if use.usage in _SIGNATURE_USAGES
+        or not names.isdisjoint(_TYPE_TOKEN.findall(use.type))
+    ]
 
 
 def _index_reads(index: MapIndex, graph: CallGraph) -> None:

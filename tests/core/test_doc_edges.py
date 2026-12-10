@@ -2,7 +2,10 @@
 
 from pathlib import Path
 
+import pytest
+
 from dekko.analysis.docs import why_text
+from dekko.core.doc_edges import slug
 from dekko.core.docs import (
     Candidate,
     DocIndex,
@@ -963,4 +966,23 @@ def test_a_link_reaches_a_blockquoted_heading(tmp_path: Path) -> None:
     )
 
     assert _edges(index) == {("n.md", "b.md", "Q", "EXTRACTED")}
+    assert not index.dangling
+
+
+def test_a_code_span_keeps_its_angle_brackets_in_the_slug() -> None:
+    assert slug("Shared Access to `Mutex<T>`") == "shared-access-to-mutext"
+    assert slug("Using <em>Box</em> `<T>`") == "using-box-t"
+
+
+@pytest.mark.parametrize("folder", ["evals/fixtures", "__fixtures__", "tests"])
+def test_a_doc_in_a_test_folder_reports_no_missing_file(
+    tmp_path: Path, folder: str
+) -> None:
+    (tmp_path / folder).mkdir(parents=True)
+    (tmp_path / folder / "prompt.md").write_text(
+        "# P\n[api](api.md) and `src/gone.py`\n"
+    )
+
+    index = build_doc_index(tmp_path, [f"{folder}/prompt.md"], [])
+
     assert not index.dangling

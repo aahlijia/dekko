@@ -16,6 +16,7 @@ import json
 from collections import Counter
 from dataclasses import dataclass
 import re
+import shlex
 import sys
 from collections import deque
 from collections.abc import Iterable
@@ -31,6 +32,7 @@ from dekko.render.mapfile import (
 )
 from dekko.analysis import docs as docs_mod
 from dekko.core import languages
+from dekko.core.docs import DocSection
 from dekko.source import repo_path, unmapped_reason
 from dekko.core.model import (
     TYPE_KINDS,
@@ -219,6 +221,12 @@ def resolve_target(
     its own symbol, whatever the other readings of the string would
     match.
 
+    A ``Class.method`` (or ``Class::method``) that is no symbol's whole
+    qualname matches the qualnames it ends, segment for segment: C++
+    and Rust qualnames start with their namespace or module
+    (``tensorflow.Scope.ToGraph``), so the short form agents write
+    would otherwise find nothing.
+
     A bare name shared only by one type and that type's own
     constructors (Java's ``ErrorPage`` class and its three
     ``ErrorPage`` constructors) resolves to the type, with a note on
@@ -251,10 +259,35 @@ def resolve_target(
             match, candidates = _resolve_exact(index, variant)
             if candidates:
                 break
+    if not candidates:
+        match, candidates = _resolve_qualname_tail(index, target)
 
     if match is None:
         match = _type_over_own_constructors(index, target, candidates)
     return match, candidates
+
+
+def _resolve_qualname_tail(
+    index: MapIndex, target: str
+) -> tuple[Symbol | None, list[Symbol]]:
+    """The symbols whose qualname ends with dotted ``target``.
+
+    ``Scope.ToGraph`` matches ``tensorflow.Scope.ToGraph``, never
+    ``MyScope.ToGraph``. A target with a path (``:``) or no ``.``
+    isn't read this way.
+    """
+    dotted = target.replace("::", ".")
+    if ":" in dotted or "." not in dotted.strip("."):
+        return None, []
+
+    tail = "." + dotted.strip(".")
+    name = tail.rsplit(".", 1)[1]
+    candidates = [
+        s
+        for s in index.symbols_by_name.get(name, [])
+        if ("." + s.qualname).endswith(tail)
+    ]
+    return (candidates[0] if len(candidates) == 1 else None), candidates
 
 
 def constructors_of(index: MapIndex, cls: Symbol) -> list[Symbol]:
@@ -793,9 +826,10 @@ def _is_qualname_near_miss(qual: str, sym: Symbol) -> bool:
     True when the symbol's real qualname *is* the requested qualname,
     or ends with it after a ``.`` segment separator — the exact shape
     of a C++ "forgot the namespace" or a Rust/Java "forgot the outer
-    module" guess (e.g. ``ClientSession.Run``
-    failing to resolve when the real qualname is
-    ``tensorflow.ClientSession.Run``). Requiring a preceding ``.``
+    module" guess (e.g. ``session.cc:ClientSession.Run`` failing to
+    resolve when the real qualname is ``tensorflow.ClientSession.Run``;
+    without a path, ``resolve_target`` reads the tail itself). Requiring
+    a preceding ``.``
     (not a bare substring) avoids matching an unrelated qualname that
     merely ends with the same trailing characters. Only meaningful
     when ``qual`` itself has a container segment (a bare name has
@@ -937,6 +971,8 @@ def report_unresolved(
     revisiting the other three call sites and the documented contract.
     """
     if not candidates:
+        if index is not None and _doc_not_symbol(index, target):
+            return EXIT_NOT_FOUND
         print(f"dekko: no symbol matches '{target}'", file=sys.stderr)
         suggestions = _suggest_symbols(index, target) if index else []
         if suggestions:
@@ -954,6 +990,22 @@ def report_unresolved(
     for row in render_candidates(candidates):
         print(row, file=sys.stderr)
     return EXIT_AMBIGUOUS
+
+
+def _doc_not_symbol(index: MapIndex, target: str) -> bool:
+    """Name the doc commands when a symbol target is an indexed doc,
+    rather than the closest symbols, which have nothing to do with it."""
+    doc = target.partition("#")[0]
+    if not doc or not docs_mod.match_doc(index, doc):
+        return False
+    quoted = shlex.quote(target)
+    print(
+        f"dekko: '{target}' is a doc, not a symbol; try `dekko query refs "
+        f"{quoted}` (the code it names) or `dekko query docs {quoted}` "
+        "(the docs that link to it)",
+        file=sys.stderr,
+    )
+    return True
 
 
 def _edge_key(action: str, sym: Symbol, other_id: str) -> tuple[str, str]:
@@ -3121,29 +3173,32 @@ def _type_matches(type_text: str | None, needle: str, exact: bool) -> bool:
 
 @dataclass
 class TypeUsageRow:
-    """One type-usage hit: a param/return annotation naming the needle.
+    """One type-usage hit: an annotation naming the needle.
 
-    Two sources feed the same row. A symbol's own signature
+    Three sources feed the same row. A symbol's own signature
     (``Symbol.params``/``Symbol.returns``) gives ``site=None`` and the
-    symbol's path/line. A function-shaped node the map never named
-    (``model.TypeUse``: a callback or returned arrow, a function-typed
-    interface member, a method or overload signature) gives ``site``
+    symbol's path/line. A type's declared field (``Symbol.fields``)
+    gives ``usage="field"``, ``site="field"``, the field's line and
+    ``symbol`` set to the type. A ``model.TypeUse`` record (a callback
+    or returned arrow, a function-typed interface member, a method or
+    overload signature, or a TS mention such as a cast) gives ``site``
     set to that node's type, its own path/line, and ``symbol`` set to
     the innermost enclosing definition, or ``None`` at module level.
 
     Attributes:
-        symbol: The function/method whose signature matched, or the
-            enclosing definition of a site row (``None`` when the
-            site is module-level).
-        usage: ``"param"`` or ``"return"``.
-        param_name: The parameter's display name, ``None`` for a
-            return-type row.
+        symbol: The function/method whose signature matched, the type
+            declaring a matched field, or the enclosing definition of
+            a site row (``None`` when the site is module-level).
+        usage: ``"param"``, ``"return"``, ``"field"``, or a
+            ``TypeUse.usage`` (``"cast"``, ``"alias"``, ...).
+        param_name: The parameter's or field's name, ``None`` for any
+            other row.
         raw_type: The stored annotation text that matched.
         path: File of the hit.
         line: 1-based line of the hit.
-        site: ``None`` for a symbol's own signature; otherwise the
-            function-shaped node type (``"arrow_function"``,
-            ``"function_type"``, ...).
+        site: ``None`` for a symbol's own signature; otherwise
+            ``"field"`` or the ``TypeUse.site`` node type
+            (``"arrow_function"``, ``"as_expression"``, ...).
     """
 
     symbol: Symbol | None
@@ -3162,7 +3217,10 @@ def _site_label(site: str) -> str:
 
 def _type_usage_row(row: TypeUsageRow) -> str:
     """One text row for a type-usage hit."""
-    tag = f"[param: {row.param_name}]" if row.usage == "param" else "[return]"
+    if row.param_name is not None:
+        tag = f"[{row.usage}: {row.param_name}]"
+    else:
+        tag = f"[{row.usage}]"
     if row.site is None and row.symbol is not None:
         return f"{_sym_line(row.symbol)}  {tag}"
     where = (
@@ -3222,8 +3280,8 @@ def _run_type_not_found(index: MapIndex, needle: str) -> int:
     used = _type_reference_count(index, needle)
     if used:
         print(
-            "  fields, locals and literals aren't recorded as type uses "
-            f"(signatures only); 'dekko query callers {needle}' lists "
+            "  literals and constructions aren't recorded as type uses; "
+            f"'dekko query callers {needle}' lists "
             f"{used} caller(s) and reference(s)",
             file=sys.stderr,
         )
@@ -3254,10 +3312,11 @@ def type_usage_rows(
     ``extractor._collect_definitions``), and every ``index.type_uses``
     record, the annotations on function-shaped nodes that are not
     symbols (a callback or returned arrow function, a function-typed
-    interface member, a method/overload signature — see
-    ``model.TypeUse``). Still not covered: a struct/class field typed
-    with the target, a generic argument, JSX. Those are not
-    function-shaped and no record exists for them.
+    interface member, a method/overload signature, and in TS every
+    other place a type is written, see ``model.TypeUse``), and every
+    type's own declared (not inferred) ``fields[].type``. Still not
+    covered: JSX, and annotations outside TS that no signature or
+    field holds.
 
     Args:
         index: Loaded map index.
@@ -3290,6 +3349,23 @@ def type_usage_rows(
             )
             for p in sym.params
             if not p.receiver and _type_matches(p.type, needle, exact)
+        )
+    # A function-typed field whose parameters name the type is already
+    # a site row; list it once.
+    sites = {
+        (u.path, u.line)
+        for u in index.type_uses
+        if _type_matches(u.type, needle, exact)
+    }
+    for sym in index.symbols_by_id.values():
+        rows.extend(
+            TypeUsageRow(
+                sym, "field", f.name, f.type, sym.path, f.line, site="field"
+            )
+            for f in sym.fields
+            if not f.inferred
+            and (sym.path, f.line) not in sites
+            and _type_matches(f.type, needle, exact)
         )
     for use in index.type_uses:
         if not _type_matches(use.type, needle, exact):
@@ -3348,6 +3424,11 @@ def type_usage_name_index(index: MapIndex) -> frozenset[str]:
     """
     names: set[str] = set()
     for sym in index.symbols_by_id.values():
+        # A type's own fields naming the type (a linked-list node) are
+        # not a use from anywhere else.
+        for f in sym.fields:
+            if f.type and not f.inferred:
+                names.update(_foreign_tokens(f.type, sym))
         if sym.kind not in ("function", "method"):
             continue
         if sym.returns:
@@ -3356,8 +3437,17 @@ def type_usage_name_index(index: MapIndex) -> frozenset[str]:
             if p.type and not p.receiver:
                 names.update(_IDENT_RE.findall(p.type))
     for use in index.type_uses:
-        names.update(_IDENT_RE.findall(use.type))
+        owner = index.symbols_by_id.get(use.owner_id) if use.owner_id else None
+        names.update(_foreign_tokens(use.type, owner))
     return frozenset(names)
+
+
+def _foreign_tokens(text: str, owner: Symbol | None) -> set[str]:
+    """Identifier tokens of ``text``, less the owning type's own name."""
+    tokens = set(_IDENT_RE.findall(text))
+    if owner is not None and owner.kind in TYPE_KINDS:
+        tokens.discard(owner.name)
+    return tokens
 
 
 def _run_type_usage(
@@ -4713,29 +4803,60 @@ def _docs_targets(
     index: MapIndex, target: str
 ) -> tuple[list[str] | None, str, int]:
     """``(targets, label, code)`` for a ``docs`` target: a file's path
-    and its symbols, or one symbol; ``None`` with the miss reported."""
+    and its symbols, one symbol, or a folder's code (``label`` ends in
+    ``/``; empty when it holds only docs); ``None`` with the miss
+    reported.
+
+    A bare name is a symbol first, so every answer that worked as a
+    symbol stays; it is read as a folder only when no symbol has it.
+    """
+    folder = repo_path(index.root_dir, target).rstrip("/")
     if ":" not in target and ("/" in target or languages.is_supported(target)):
-        folder = repo_path(index.root_dir, target).rstrip("/")
-        inside = _files_under(index, folder)
-        if inside:
-            targets = [
-                t for p in inside for t in docs_mod.file_targets(index, p)
-            ]
-            return targets, folder + "/", EXIT_OK
+        inside = _folder_targets(index, folder)
+        if inside is not None:
+            return inside, folder + "/", EXIT_OK
         path, code = _locate_file(index, target)
         if path is None:
             return None, target, code
         return docs_mod.file_targets(index, path), path, EXIT_OK
     sym, candidates = resolve_target(index, target)
+    inside = None if ":" in target else _folder_targets(index, folder)
+    if sym is None and not candidates and inside is not None:
+        return inside, folder + "/", EXIT_OK
     if sym is None:
         code = report_unresolved(target, candidates, index)
-        named = docs_mod.docs_named(index, target)
-        if code == EXIT_NOT_FOUND and named:
-            print(
-                f"  a doc has that name: {', '.join(named)}", file=sys.stderr
-            )
+        if code == EXIT_NOT_FOUND:
+            _doc_name_hints(index, target)
         return None, target, code
+    if inside is not None:
+        print(
+            f"  also a folder: {folder}/ (dekko query docs {folder}/)",
+            file=sys.stderr,
+        )
     return [sym.id], sym.id, EXIT_OK
+
+
+def _doc_name_hints(index: MapIndex, target: str) -> None:
+    """Point a missed symbol at the docs or headings it names."""
+    named = docs_mod.docs_named(index, target)
+    if named:
+        print(f"  a doc has that name: {', '.join(named)}", file=sys.stderr)
+    headed = docs_mod.headings_named(index, target)
+    if headed:
+        print(
+            f"  a doc heading has that text: {', '.join(headed)} "
+            "(a heading is DOC#HEADING)",
+            file=sys.stderr,
+        )
+
+
+def _folder_targets(index: MapIndex, folder: str) -> list[str] | None:
+    """The paths and symbols of the code under ``folder``, or ``None``
+    when it holds no mapped file and no indexed doc."""
+    inside = _files_under(index, folder)
+    if not inside and not _docs_under(index, folder):
+        return None
+    return [t for p in inside for t in docs_mod.file_targets(index, p)]
 
 
 def _files_under(index: MapIndex, folder: str) -> list[str]:
@@ -4748,6 +4869,40 @@ def _files_under(index: MapIndex, folder: str) -> list[str]:
     )
 
 
+def _docs_under(index: MapIndex, folder: str) -> list[str]:
+    """Indexed docs under ``folder``; none for the repo root."""
+    if folder in ("", "."):
+        return []
+    return [p for p in docs_mod.doc_paths(index) if p.startswith(folder + "/")]
+
+
+def _links_into(
+    index: MapIndex, folder: str
+) -> list[tuple[DocSection, list[str]]]:
+    """Sections outside ``folder`` that link to docs under it, each with
+    the docs (and ``#anchor``) it links to. Links from inside are the
+    folder's own structure and stay out."""
+    targets: dict[int, list[str]] = {}
+    for doc in _docs_under(index, folder):
+        for i in index.doc_edges_in.get(doc, []):
+            edge = index.doc_edges[i]
+            if index.doc_sections[edge.section].path.startswith(folder + "/"):
+                continue
+            anchor = edge.text.rpartition("#")[2] if "#" in edge.text else ""
+            name = f"{doc}#{anchor}" if anchor else doc
+            found = targets.setdefault(edge.section, [])
+            if name not in found:
+                found.append(name)
+    order = sorted(
+        targets,
+        key=lambda at: (
+            index.doc_sections[at].path,
+            index.doc_sections[at].line,
+        ),
+    )
+    return [(index.doc_sections[at], targets[at]) for at in order]
+
+
 def _run_docs(
     index: MapIndex,
     target: str,
@@ -4758,7 +4913,8 @@ def _run_docs(
     """Execute the docs action: the doc sections that name a target.
 
     A doc as the target lists the sections of other docs that link to
-    it instead.
+    it instead; a folder lists both, for the code and the docs under
+    it.
     """
     doc, _, heading = target.partition("#")
     found = _linked_docs(index, doc)
@@ -4777,17 +4933,62 @@ def _run_docs(
     targets, label, code = _docs_targets(index, target)
     if targets is None:
         return code, None
-    hits = docs_mod.sections_naming(index, targets)
+    hits = docs_mod.sections_naming(index, targets) if targets else []
+    is_folder = label.endswith("/")
+    n_docs = len(_docs_under(index, label.rstrip("/"))) if is_folder else 0
+    links = _links_into(index, label.rstrip("/")) if n_docs else []
     if as_json:
-        kept, meter = _fit_entries([_hit_json(h) for h in hits], budget, limit)
-        doc = {"action": "docs", "target": label, "sections": kept}
-        doc["meta"] = meter.as_dict()
-        print(json.dumps(doc, indent=2))
+        entries = [_hit_json(h) for h in hits] + [
+            {"path": s.path, "line": s.line, "heading": s.heading, "links": t}
+            for s, t in links
+        ]
+        kept, meter = _fit_entries(entries, budget, limit)
+        out = {
+            "action": "docs",
+            "target": label,
+            "sections": kept[: len(hits)],
+        }
+        if n_docs:
+            out["linked_from"] = kept[len(hits) :]
+        out["meta"] = meter.as_dict()
+        print(json.dumps(out, indent=2))
         return EXIT_OK, None
-    if not hits:
-        print(f"dekko: no doc section names '{label}'", file=sys.stderr)
+    if not hits and not links:
+        print(_no_docs_text(label, bool(targets), n_docs), file=sys.stderr)
         return EXIT_OK, None
-    return EXIT_OK, _emit_lines([_hit_row(h) for h in hits], budget, limit)
+    rows = [_hit_row(h) for h in hits] + [
+        f"{s.path}:{s.line}  {s.heading}  → {_shown(t)}" for s, t in links
+    ]
+    prefix = (
+        _links_header(label, len(links), n_docs, bool(hits)) if links else ""
+    )
+    return EXIT_OK, _emit_lines(rows, budget, limit, prefix=prefix)
+
+
+def _shown(names: list[str]) -> str:
+    """The first few link targets of a row, then a count; ``--json``
+    has them all, so a nav page's row stays one short line."""
+    more = len(names) - _REFS_CANDIDATES
+    head = ", ".join(names[:_REFS_CANDIDATES])
+    return f"{head}, +{more} more" if more > 0 else head
+
+
+def _links_header(label: str, n_links: int, n_docs: int, mixed: bool) -> str:
+    """The line that says what a folder's link rows are."""
+    one = n_links == 1
+    rows = "section outside it links" if one else "sections outside it link"
+    docs = "doc" if n_docs == 1 else "docs"
+    text = f"{label}: {n_links} {rows} into its {n_docs} {docs}"
+    return text + (" (the rows with →)" if mixed else "")
+
+
+def _no_docs_text(label: str, has_code: bool, n_docs: int) -> str:
+    """The reply when nothing names a target, saying what was looked at."""
+    if not n_docs:
+        return f"dekko: no doc section names '{label}'"
+    docs = "doc" if n_docs == 1 else "docs"
+    text = f"dekko: no doc outside '{label}' links into its {n_docs} {docs}"
+    return text + (", and no doc section names its code" if has_code else "")
 
 
 def _linked_docs(index: MapIndex, target: str) -> list[str]:

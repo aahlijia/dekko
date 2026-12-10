@@ -48,6 +48,7 @@ _BLOCK_ID_RE = re.compile(r"(?:^|\s)\^([A-Za-z0-9-]+)\s*$")
 _HTML_PAGE_RE = re.compile(r"\.html?$", re.IGNORECASE)
 _MD_LINK_TEXT_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+_CODE_SPAN_RE = re.compile(r"(`+)(.+?)\1")
 
 # Every browser scrolls to the page's top for ``#top``, with or without
 # an element of that id.
@@ -101,7 +102,9 @@ _Verdict = DocEdge | Broken | list[DocEdge | Broken]
 # Folders whose docs are test material (fixtures, test notes). Wider
 # test-path rules (``spec/``, ``testing/``) would also take spec and
 # test-plan folders, which are exactly the docs a reader wants.
-_TEST_DOC_DIRS = frozenset({"test", "tests", "__tests__"})
+_TEST_DOC_DIRS = frozenset(
+    {"test", "tests", "__tests__", "fixtures", "__fixtures__"}
+)
 
 
 def is_test_doc(path: str) -> bool:
@@ -123,10 +126,17 @@ def slug(heading: str) -> str:
     """GitHub's anchor for a heading: lowercase, dashes for spaces.
 
     GitHub slugs the rendered heading, so a link in it counts by its
-    text and HTML tags drop out.
+    text and HTML tags drop out, but not inside a code span, where
+    ``Mutex<T>`` is text.
     """
     text = _MD_LINK_TEXT_RE.sub(r"\1", heading)
-    text = _HTML_TAG_RE.sub("", text)
+    parts = _CODE_SPAN_RE.split(text)
+    # split() gives [outside, ticks, code, outside, ticks, code, ...].
+    text = "".join(
+        _HTML_TAG_RE.sub("", part) if i % 3 == 0 else part
+        for i, part in enumerate(parts)
+        if i % 3 != 1
+    )
     text = re.sub(r"[^\w\- ]", "", text.strip().lower())
     return text.replace(" ", "-")
 

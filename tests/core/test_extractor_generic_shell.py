@@ -55,3 +55,30 @@ def test_bash_non_identifier_commands_are_dropped(tmp_path: Path) -> None:
     # entry per script path and flag in the repo.
     names = {name for _, name, _ in _calls(tmp_path)}
     assert names == {"tfrun", "helper", "echo"}
+
+
+TRAPS = (
+    "cleanup() {\n"
+    "  echo done\n"
+    "}\n"
+    "teardown() {\n"
+    "  echo bye\n"
+    "}\n"
+    "trap cleanup EXIT\n"
+    'trap "teardown" INT\n'
+    "trap 'rm -f \"$tmp\"' TERM\n"
+    "trap - EXIT\n"
+    "trap '\"cleanup' HUP\n"
+)
+
+
+def test_trap_handler_is_a_call_to_it(tmp_path: Path) -> None:
+    (tmp_path / "t.sh").write_text(TRAPS)
+    fm = extract_file_generic(tmp_path, "t.sh", "bash")
+    assert fm.error is None
+    calls = [(c.name, c.line) for c in fm.calls]
+    assert ("cleanup", 7) in calls
+    assert ("teardown", 8) in calls
+    # A command string, the reset form and unbalanced quotes name no
+    # function.
+    assert {name for name, line in calls if line in (9, 10, 11)} == {"trap"}

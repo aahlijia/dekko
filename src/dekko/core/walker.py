@@ -15,6 +15,9 @@ from dekko.core import languages
 # files under these are ignored silently (no skip-reason entry at
 # all) — a coverage note about ``.git/`` would be pure noise.
 _NOISE_DIRS = {
+    # dekko's own output: its MAP.md pages are generated from the map,
+    # and a filesystem walk would otherwise count them as oversized docs.
+    ".dekko",
     ".git",
     ".hg",
     ".svn",
@@ -68,10 +71,6 @@ DEFAULT_MAX_FILE_SIZE = 1_000_000
 # ``.txt`` is left out: in real repos it is mostly CMakeLists.txt,
 # requirements files and licenses, none of which have headings.
 DOC_EXTENSIONS = (".md", ".mdx", ".rst")
-
-# dekko's own output dir: its MAP.md pages are generated from the map, so
-# indexing them as docs would link the map to itself.
-_MAP_DIR = ".dekko"
 
 # First line of every MAP.md index ``render_md`` writes; a map written
 # with ``--output`` elsewhere is found by it, with its ``map/`` pages.
@@ -131,6 +130,26 @@ def _git_files(root: Path) -> list[str] | None:
     if proc.returncode != 0:
         return None
     return [p for p in proc.stdout.split("\0") if p]
+
+
+def git_owns(root: Path) -> bool:
+    """Whether a git work tree that can read its repository tracks ``root``.
+
+    ``False`` outside any work tree, under a ``.git`` git can't read,
+    and in a folder its enclosing repository ignores: git answers
+    there for the parent repository, whose commits hold none of the
+    folder's files.
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "check-ignore", "-q", "."],
+            capture_output=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    # 0: ignored, 1: not ignored, 128: no readable repository.
+    return proc.returncode == 1
 
 
 def load_pathspec(path: Path) -> pathspec.PathSpec | None:
@@ -508,8 +527,6 @@ def discover_docs(
     docs: list[str] = []
     for rel in sorted(set(candidates)):
         if not rel.lower().endswith(DOC_EXTENSIONS):
-            continue
-        if _MAP_DIR in rel.split("/"):
             continue
         verdict = _path_verdict(
             root, rel, prefix, excludes, ignore_spec, follow_symlinks

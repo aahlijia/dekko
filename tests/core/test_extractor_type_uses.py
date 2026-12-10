@@ -144,15 +144,18 @@ def test_named_definitions_own_params_are_not_sites(tmp_path: Path) -> None:
     assert _type_uses(tmp_path, "b.ts", source) == []
 
 
-def test_non_function_annotations_are_not_sites(tmp_path: Path) -> None:
-    # A field, a variable annotation, a generic argument and an
-    # untyped callback are not parameter lists with annotations.
+def test_non_function_annotations_are_not_signature_sites(
+    tmp_path: Path,
+) -> None:
+    # A field and an untyped callback are not parameter lists with
+    # annotations; a variable annotation is a mention, not a param.
     source = (
         "interface Shape { field: FieldType; other: Wrapper<Inner> }\n"
         "const v: VarType = 1;\n"
         "items.forEach((x) => x);\n"
     )
-    assert _type_uses(tmp_path, "c.ts", source) == []
+    uses = _type_uses(tmp_path, "c.ts", source)
+    assert [(u.usage, u.type) for u in uses] == [("annotation", "VarType")]
 
 
 def test_javascript_has_no_type_uses(tmp_path: Path) -> None:
@@ -185,3 +188,67 @@ def test_multiline_parameter_lists_record_each_params_line(
     uses = _type_uses(tmp_path, "f.ts", source)
     lines = {u.type: u.line for u in uses}
     assert lines == {"First": 3, "Second": 4, "Out": 2}
+
+
+TS_MENTIONS = (
+    "interface A { x: number }\n"
+    "const top: A | undefined = undefined;\n"
+    "function f(v: unknown): v is Pred {\n"
+    "  const local: Local = { y: 1 };\n"
+    "  const c = v as unknown as Cast;\n"
+    "  const s = { z: 1 } satisfies Sat;\n"
+    "  const m = new Map<string, Gen>();\n"
+    "  const k = [1] as const;\n"
+    "  return true;\n"
+    "}\n"
+    "type Both = Left & Right;\n"
+    "type Obj = { inner: Inner };\n"
+    "interface Child extends Base<Arg> {}\n"
+    "function g<T extends Bound = Dflt>(t: T) { return t }\n"
+    "interface Bag { [key: string]: Item }\n"
+    "export type { Both };\n"
+    "export type { Elsewhere } from './x';\n"
+)
+
+
+def test_mentions_outside_signatures_are_recorded(tmp_path: Path) -> None:
+    uses = _type_uses(tmp_path, "m.ts", TS_MENTIONS)
+    mentions = {
+        (u.usage, u.site, u.type)
+        for u in uses
+        if u.usage not in ("param", "return")
+    }
+    assert mentions == {
+        ("annotation", "variable_declarator", "A | undefined"),
+        ("predicate", "type_predicate_annotation", "Pred"),
+        ("annotation", "variable_declarator", "Local"),
+        ("cast", "as_expression", "unknown"),
+        ("cast", "as_expression", "Cast"),
+        ("cast", "satisfies_expression", "Sat"),
+        ("generic", "new_expression", "<string, Gen>"),
+        ("alias", "type_alias_declaration", "Left & Right"),
+        ("generic", "extends_type_clause", "<Arg>"),
+        ("generic", "function_declaration", "Bound"),
+        ("generic", "function_declaration", "Dflt"),
+        ("annotation", "index_signature", "Item"),
+        ("export", "export_statement", "Both"),
+    }
+
+
+def test_mentions_are_owned_by_the_enclosing_definition(
+    tmp_path: Path,
+) -> None:
+    uses = _type_uses(tmp_path, "m.ts", TS_MENTIONS)
+    owners = {u.type: u.owner_id for u in uses if u.usage == "cast"}
+    assert owners["Cast"] == "m.ts::f"
+    exports = [u for u in uses if u.usage == "export"]
+    assert [u.owner_id for u in exports] == [None]
+
+
+def test_tsx_mentions_parse_without_the_angle_bracket_cast(
+    tmp_path: Path,
+) -> None:
+    uses = _type_uses(
+        tmp_path, "v.tsx", "const p: Props = {};\nconst e = <div />;\n"
+    )
+    assert [(u.usage, u.type) for u in uses] == [("annotation", "Props")]

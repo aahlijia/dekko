@@ -2780,3 +2780,21 @@ def test_a_doc_path_that_names_nothing_says_it_is_not_a_doc(
         text = result["content"][0]["text"]
         assert "'docs/gide.md' is not an indexed doc" in text
         assert "did you mean: docs/guide.md" in text
+
+
+def test_callers_of_a_doc_names_the_doc_tools(
+    make_mapped_repo: RepoFactory,
+) -> None:
+    ctx = _ctx(make_mapped_repo(DOCS))
+    for tool in ("get_callers", "get_callees"):
+        result = _call(ctx, tool, {"symbol": "docs/guide.md"})
+        assert result["isError"] is True
+        text = result["content"][0]["text"]
+        assert text.endswith(
+            "dekko: 'docs/guide.md' is a doc, not a symbol, so it has no "
+            f"{tool.removeprefix('get_')}: query_symbol on it lists the "
+            "code it names, find_usages the docs that link to it"
+        )
+
+        result = _call(ctx, tool, {"symbol": "docs/gide.md"})
+        assert "is a doc, not a symbol" not in result["content"][0]["text"]

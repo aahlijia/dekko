@@ -3114,15 +3114,23 @@ def _resolve_call(
     caller = symbols_by_id.get(call.caller_id or "")
     ctx = _WalkCtx(index, by_name_path, imports_by_file or {}, repo_stems)
     walk = _call_walk(call, caller, ctx)
-    if _settled_before_lookup(
-        call, caller_id, walk, ctx, file_imports, edges, external
-    ) or _settled_by_scope(
-        call, caller_id, by_name_path, index, edges, ambiguous
+    if (
+        _settled_before_lookup(
+            call, caller_id, walk, ctx, file_imports, edges, external
+        )
+        or _settled_by_scope(
+            call, caller_id, by_name_path, index, edges, ambiguous
+        )
+        or _settled_by_reach(call, caller, file_imports, index, external)
     ):
         return
 
-    candidates = _bare_js_reachable(
-        call, _language_filtered(call, index.get(call.name, []))
+    candidates = _cpp_nameable(
+        call,
+        _bare_js_reachable(
+            call, _language_filtered(call, index.get(call.name, []))
+        ),
+        index,
     )
     if not candidates:
         alias = _language_filtered(
@@ -3215,7 +3223,7 @@ def _resolve_call(
             caller_id, target, call, by_name_path, index, edges, ambiguous
         )
         return
-    if len(candidates) < 2:
+    if len(candidates) < 2 or _rust_none_reachable(call, candidates, index):
         # Nothing live to be ambiguous among; see _sole_candidate_match.
         external.setdefault((caller_id, call.text), set()).add(call.line)
         return
@@ -3471,12 +3479,94 @@ def _bare_js_call(call: RawCall) -> bool:
     return _written_bare(call) and _site_language(call.path) in _JS_FAMILY
 
 
+def _cpp_nameable(
+    call: RawCall, symbols: list[Symbol], index: dict[str, list[Symbol]]
+) -> list[Symbol]:
+    """``symbols`` without the C++ functions only another source file
+    can name (``_CPP_LOCAL_FUNCTIONS_KEY``), when ``call`` is a C/C++
+    call.
+
+    Left in, a test file's ``static`` or unnamed-namespace helper is a
+    candidate for every same-named call in the repo: one ``success()``
+    helper tied 1,500 ``mlir::success()`` calls.
+    """
+    elsewhere = {
+        s.id
+        for s in index.get(_CPP_LOCAL_FUNCTIONS_KEY + call.name, [])
+        if s.path != call.path
+    }
+    if not elsewhere or _site_language(call.path) not in _CPP_FAMILY:
+        return symbols
+
+    nameable = [s for s in symbols if s.id not in elsewhere]
+    if len(nameable) == len(symbols):
+        return symbols
+    # A lone function or method left standing would be picked on its
+    # name alone, and those picks were mostly wrong (a bare call in a
+    # fixture meaning its own method). Keep the rivals so the call
+    # stays as it was; a pick of one is still vetoed in
+    # ``_resolve_call``. A lone class is a construction, and stands.
+    functions = sum(1 for s in nameable if s.kind == "function")
+    lone_method = len(nameable) == 1 and nameable[0].kind == "method"
+    return symbols if functions == 1 or lone_method else nameable
+
+
 def _bare_js_reachable(call: RawCall, symbols: list[Symbol]) -> list[Symbol]:
     """``symbols`` without methods when ``call`` is a bare JS/TS call."""
     if not _bare_js_call(call):
         return symbols
 
     return [s for s in symbols if s.kind != "method"]
+
+
+def _settled_by_reach(
+    call: RawCall,
+    caller: Symbol | None,
+    file_imports: dict[str, Import],
+    index: dict[str, list[Symbol]],
+    external: dict[tuple[str, str], set[int]],
+) -> bool:
+    """Record a JS/TS member call none of whose candidates it can reach
+    as external (``_js_member_reaches_none``); returns whether it was
+    one. Its name bound by an import elsewhere in the file says nothing
+    about what the receiver holds, so the alias rung never sees it."""
+    if not _js_member_reaches_none(call, caller, file_imports, index):
+        return False
+    caller_id = call.caller_id or f"{call.path}{MODULE_CALLER_SUFFIX}"
+    external.setdefault((caller_id, call.text), set()).add(call.line)
+
+    return True
+
+
+def _js_member_reaches_none(
+    call: RawCall,
+    caller: Symbol | None,
+    file_imports: dict[str, Import],
+    index: dict[str, list[Symbol]],
+) -> bool:
+    """Whether a JS/TS call on a local or a parameter (``x.f()``) has
+    only plain functions it can't reach as candidates.
+
+    ``entry.isDirectory()`` on a loop variable names a property of
+    ``entry``. A function declared on its own becomes some object's
+    property only through its module (``import * as fs``, ``require``,
+    ``import()``: the receiver's head is then an import binding) or by
+    being handed on as a value (``{ isDirectory }``, ``obj.f = f``,
+    ``g(f)``), which ``_JS_UNWIRED_KEY`` already rules out. With
+    neither, the call is external. A callback's parameter (``.then(m =>
+    m.f())`` on an ``import()``) may hold a module, so only the caller's
+    own parameters count, and so may a property
+    (``context.modeApi.f()``), so the receiver is one name.
+    """
+    head = (call.receiver or "").rstrip("!")
+    return bool(
+        call.bound in ("param", "local")
+        and _site_language(call.path) in _JS_FAMILY
+        and _JS_UNWIRED_KEY + call.name in index
+        and _WALK_PLAIN_NAME.match(head)
+        and head not in file_imports
+        and (call.bound == "local" or _walk_param(caller, head) is not None)
+    )
 
 
 def _ambiguous_candidates(
@@ -4080,7 +4170,8 @@ def _pick_candidate_ladder(
 
     ``noise_guard=False`` skips that check: the caller already narrowed
     the candidates to a typed receiver's own members, so the name is
-    evidence enough (``_walk_skips_noise_guard``).
+    evidence enough (``_walk_skips_noise_guard``). It also lifts
+    ``_java_overloads_by_count``'s JDK-name guard, for the same reason.
 
     ``raw_imports``, when given, is the calling file's full (undeduped)
     import list — passed only for whole-file-include languages
@@ -4167,7 +4258,9 @@ def _pick_candidate_ladder(
     ):
         return _NOISE
 
-    candidates = _java_overloads_by_count(call, candidates, index, repo_stems)
+    candidates = _java_overloads_by_count(
+        call, candidates, index, repo_stems, typed_receiver=not noise_guard
+    )
     if not isinstance(candidates, list):
         return candidates
 
@@ -4806,6 +4899,31 @@ def _rust_call_excludes(
     ) or _rust_crate_unreachable(call, candidate, index)
 
 
+def _rust_none_reachable(
+    call: RawCall, candidates: list[Symbol], index: dict[str, list[Symbol]]
+) -> bool:
+    """Whether a Rust dot-call the ladder left ambiguous can reach none
+    of its candidates (``_rust_crate_unreachable``).
+
+    The ladder's veto drops a pick into an unreachable crate, but a tie
+    among such candidates never becomes a pick. On rust-book, where
+    every listing is its own package, ``stream.write_all(..)`` on a
+    ``TcpStream`` was disclosed among two other listings'
+    ``Write.write_all``; on zed, ``.context(..)`` on an ``anyhow``
+    result among crates the caller doesn't depend on. Such a call is
+    outside the repo. A row with one reachable candidate is left as it
+    is: the ladder already declined that one. Runs on the ambiguous
+    path only, and stops at the first reachable candidate.
+    """
+    if not (call.path.endswith(".rs") and _rust_is_dot_call(call)):
+        return False
+
+    return all(
+        c.language == "rust" and _rust_crate_unreachable(call, c, index)
+        for c in candidates
+    )
+
+
 def _rust_call_shape_excludes(call: RawCall, candidate: Symbol) -> bool:
     """Whether a Rust call's shape or argument count rules out
     ``candidate``.
@@ -5256,6 +5374,8 @@ def _java_overloads_by_count(
     candidates: list[Symbol],
     index: dict[str, list[Symbol]],
     repo_stems: set[str] | None,
+    *,
+    typed_receiver: bool = False,
 ) -> list[Symbol] | _Noise | None:
     """Narrow one class's overload set to the overload a count fits.
 
@@ -5277,13 +5397,18 @@ def _java_overloads_by_count(
 
     A receiver call by a JDK core-type method name
     (``_JAVA_STD_METHOD_NAMES``) is left as it was: a class owning
-    every in-repo ``add`` is no reason ``list.add(x)`` means it.
+    every in-repo ``add`` is no reason ``list.add(x)`` means it. A
+    receiver the walk typed as an in-repo class is that evidence:
+    ``source.put("a.b", "1")`` on a ``MockConfigurationPropertySource``
+    local picks among that class's ``put`` overloads.
 
     Args:
         call: The raw call or reference being resolved.
         candidates: The ladder's live candidates.
         index: The bare-name index, for ``_arity_plausible``.
         repo_stems: Non-``None`` when the caller handles ``_NOISE``.
+        typed_receiver: The receiver walk narrowed ``candidates`` to a
+            typed receiver's members (``_walk_skips_noise_guard``).
 
     Returns:
         ``candidates`` unchanged when the rule doesn't apply, a list of
@@ -5301,6 +5426,7 @@ def _java_overloads_by_count(
             call.receiver
             and call.receiver not in ("this", "super")
             and call.name in _JAVA_STD_METHOD_NAMES
+            and not typed_receiver
         )
     ):
         return candidates
@@ -6511,15 +6637,21 @@ _CPP_STD_METHOD_NAMES = frozenset(
     }
 )  # fmt: skip
 
-# JS/TS iterator and string built-ins: ``keys``/``entries``/``values``
-# on every ``Map``, ``Set``, array and ``Object`` iterator, and
-# ``String.prototype.normalize``. An untyped receiver calling one of
-# these took the repo's one ``FileStateCache.keys`` or was ambiguous
-# among every repo ``normalize``. Gated to JS/TS paths, so Java's enum
-# ``values()`` and Python's ``dict.keys()`` are untouched.
+# JS/TS iterator, string and body built-ins: ``keys``/``entries``/
+# ``values`` on every ``Map``, ``Set``, array and ``Object`` iterator,
+# ``String.prototype.normalize``, and the ``Response``/``Blob`` body
+# readers. An untyped receiver calling one of these took the repo's one
+# ``FileStateCache.keys`` or was ambiguous among every repo
+# ``normalize``, and ``res.text()`` on what an injected ``fetchFn``
+# returned took the repo's one ``Cursor.text``. Gated to JS/TS paths,
+# so Java's enum ``values()`` and Python's ``dict.keys()`` are
+# untouched.
 _JS_BUILTIN_METHOD_NAMES = frozenset(
-    {"keys", "entries", "values", "normalize"}
-)
+    {
+        "keys", "entries", "values", "normalize",
+        "text", "json", "arrayBuffer", "blob",
+    }
+)  # fmt: skip
 
 # AssertJ/JUnit/Hamcrest fluent-assertion chain terminals
 # (``assertThat(x).isTrue()``, ``assertThat(list).hasSize(3)``). Same
@@ -6544,12 +6676,13 @@ _JAVA_ASSERTION_METHOD_NAMES = frozenset(
 # ``Map.Entry``, ``Iterator``, ``Stream``, ``Optional``, ``String``/
 # ``StringBuilder``, the boxed numbers, threads and executors, IO
 # streams, ``Class`` and ``java.util.function``. Consulted by the Java
-# overload rung only (``_java_overloads_by_count``), never by the noise
-# guard: these repos define the names for real, and on spring-boot and
-# tensorflow a sole-rung guard lost more right edges (``docker.
-# container().wait(..)``, ``Shape.size(0)``) than wrong ones. The
-# overload rung is different: tensorflow's one class owning every
-# in-repo ``add`` turned 125 ``list.add(x)`` calls into edges.
+# overload rung only (``_java_overloads_by_count``), and only for a
+# receiver the walk didn't type, never by the noise guard: these repos
+# define the names for real, and on spring-boot and tensorflow a
+# sole-rung guard lost more right edges (``docker.container().wait(..)``,
+# ``Shape.size(0)``) than wrong ones. The overload rung is different:
+# tensorflow's one class owning every in-repo ``add`` turned 125
+# ``list.add(x)`` calls into edges.
 _JAVA_STD_METHOD_NAMES = frozenset(
     {
         # Object
@@ -7304,12 +7437,24 @@ def _walk_written_receiver(call: RawCall, ctx: _WalkCtx) -> WalkResult | None:
             return _walk_type_text(cast.group(1), call.path, ctx)
     if call.receiver_type and call.path.endswith(".rs"):
         return _walk_rust_number(call, ctx)
+    if (
+        call.receiver_type
+        and call.receiver == _OPAQUE_RECEIVER
+        and _site_language(call.path) in _JS_FAMILY
+    ):
+        # ``(proc.stdout as unknown as Blob).text()``: the cast's type.
+        return _walk_js_local_type(call, ctx)
     built = _java_constructed_type(call)
     if built is None:
         return None
     result = _walk_type_text(built, call.path, ctx)
 
     return None if result.kind == "unknown" else result
+
+
+# The receiver text the extractor writes for an expression it can't
+# name (``(x as T)``, ``f()[0]``).
+_OPAQUE_RECEIVER = "(\u2026)"
 
 
 def _walk_rust_number(call: RawCall, ctx: _WalkCtx) -> WalkResult | None:
@@ -7319,7 +7464,7 @@ def _walk_rust_number(call: RawCall, ctx: _WalkCtx) -> WalkResult | None:
     It abstains when a repo trait can bring the name to an outside type
     (``impl Lerp for f32`` makes ``(x - 1.0).lerp(..)`` the repo's).
     """
-    if ctx.index.get(_RUST_TRAIT_REACH_KEY + call.name):
+    if _rust_trait_brings(call, ctx):
         return None
 
     return _WALK_FOREIGN
@@ -7676,7 +7821,7 @@ def _walk_rust_outside_self(
     written = "::" in owner or owner in _RUST_PRELUDE_TYPES
     if not (written or owner in _RUST_PRIMITIVES):
         return None
-    if ctx.index.get(_RUST_TRAIT_REACH_KEY + call.name):
+    if _rust_trait_brings(call, ctx):
         return None
     if _walk_container(caller, ctx).kind != "unknown":
         return None
@@ -7757,6 +7902,24 @@ def _walk_outside_param(
     return result
 
 
+def _rust_trait_brings(call: RawCall, ctx: _WalkCtx) -> bool:
+    """Whether a repo trait the caller's crate reaches can bring
+    ``call.name`` to a value of an outside type.
+
+    A trait in a crate the caller can't use is never in scope there:
+    two other Cargo packages' ``trait Write`` kept
+    ``stream.write_all(..)`` on a ``TcpStream`` parameter from reading
+    as std's, and on zed a ``len`` trait method elsewhere did the same
+    for ``text.len()`` on a ``&str``. A trait implemented for an
+    outside type in a reachable crate is listed under the same key, so
+    it still counts.
+    """
+    return any(
+        not _rust_crate_unreachable(call, method, ctx.index)
+        for method in ctx.index.get(_RUST_TRAIT_REACH_KEY + call.name, ())
+    )
+
+
 def _rust_param_abstains(text: str, call: RawCall, ctx: _WalkCtx) -> bool:
     """Whether a Rust parameter type's outside reading can't be trusted.
 
@@ -7770,7 +7933,7 @@ def _rust_param_abstains(text: str, call: RawCall, ctx: _WalkCtx) -> bool:
     """
     if "Self" in _TYPE_TOKEN_RE.findall(text):
         return True
-    if ctx.index.get(_RUST_TRAIT_REACH_KEY + call.name):
+    if _rust_trait_brings(call, ctx):
         return True
     imports = ctx.imports_by_file.get(call.path, {})
     for token, _ in _typed_param_token_candidates(text):
@@ -11888,7 +12051,10 @@ def _alias_candidates(
         # same-named file behind a tsconfig alias.
         return origins
     imp = file_imports.get(call.name)
-    if imp is None:
+    if imp is None or isinstance(imp, _JsOutsideImport):
+        # An npm package's binding names nothing in the repo, though its
+        # specifier's last file (``sdk/client/auth.js``) shares a stem
+        # with a repo file (``auth.ts``).
         return origins
     original = alias_original_name(imp.source)
     found = [
@@ -12628,9 +12794,14 @@ _CPP_PHANTOM_KEY = "::cpp-phantom::"
 _CPP_DECLARED_KEY = "::cpp-declared::"
 # Reserved ``index`` namespace: ``_CPP_SOURCE_LOCAL_KEY + sym.id`` is
 # present when ``sym`` is a C/C++ class defined only in source files,
-# or a member of one defined in the member's own file
-# (``_index_cpp_source_locals``). Only that file can name it.
+# a member of one defined in the member's own file, or a C++ function
+# with internal linkage in a source file (``_index_cpp_source_locals``).
+# Only that file can name it.
 _CPP_SOURCE_LOCAL_KEY = "::cpp-source-local::"
+# Reserved ``index`` namespace: ``_CPP_LOCAL_FUNCTIONS_KEY + name`` lists
+# the C++ functions with internal linkage named ``name`` in source files,
+# so a call drops them without scanning its candidates.
+_CPP_LOCAL_FUNCTIONS_KEY = "::cpp-local-functions::"
 
 # Reserved ``index`` namespaces for a JS/TS or Python construction
 # (``_constructed_by_count``). ``_OWN_CTOR_KEY + "path::Qualname"``
@@ -12675,6 +12846,11 @@ _RUST_DOT_KEY = "::rust-dot::"
 # HiLoWord for LPARAM``): the ones that can bring ``name`` to a value of
 # an outside type (``_walk_rust_param``).
 _RUST_TRAIT_REACH_KEY = "::rust-trait-reach::"
+# Reserved ``index`` namespace: ``_JS_UNWIRED_KEY + name`` holds the
+# JS/TS symbols called ``name`` when every one is a plain top-level
+# function and no non-test JS/TS file uses ``name`` as a value, so no
+# object can have it as a property (``_js_member_reaches_none``).
+_JS_UNWIRED_KEY = "::js-unwired::"
 # Reserved ``index`` namespaces holding stand-ins: ``_RUST_REACH_KEY +
 # dir`` has one per crate directory the crate at ``dir`` reaches
 # (``load_cargo_reach``), and ``_RUST_MANIFEST_KEY`` one per crate
@@ -12695,8 +12871,8 @@ def _build_index(files: list[FileMap]) -> dict[str, list[Symbol]]:
     ``_RUST_VARIANT_KEY``, ``_CPP_SCOPE_KEY``, ``_CPP_USING_KEY``,
     ``_CPP_FILE_SCOPES_KEY``, ``_CPP_FILE_USING_KEY``,
     ``_CPP_DECLARED_KEY``, ``_OWN_CTOR_KEY``, ``_EXTENDS_KEY``,
-    ``_RUST_RENAMED_KEY``, ``_RUST_DOT_KEY``, ``_RUST_TRAIT_REACH_KEY``
-    and ``_SUPERS_KEY`` entries."""
+    ``_RUST_RENAMED_KEY``, ``_RUST_DOT_KEY``, ``_RUST_TRAIT_REACH_KEY``,
+    ``_JS_UNWIRED_KEY`` and ``_SUPERS_KEY`` entries."""
     index: dict[str, list[Symbol]] = {}
     for fm in files:
         for sym in fm.symbols:
@@ -12717,6 +12893,7 @@ def _build_index(files: list[FileMap]) -> dict[str, list[Symbol]]:
     _index_constructions(files, index)
     _index_supertypes(files, index)
     _index_rust_trait_reach(index)
+    _index_js_unwired(files, index)
     for name, original in sorted(rust_renames(files)):
         index.setdefault(_RUST_RENAMED_KEY + name, []).append(
             _stand_in(original)
@@ -12739,6 +12916,64 @@ def _index_symbol(sym: Symbol, index: dict[str, list[Symbol]]) -> None:
         for scope in _PATH_SPLIT.split(sym.qualname)[:-1]:
             if scope:
                 index.setdefault(_CPP_SCOPE_KEY + scope, [sym])
+
+
+def _index_js_unwired(
+    files: list[FileMap], index: dict[str, list[Symbol]]
+) -> None:
+    """File the JS/TS names only unwired plain functions carry under
+    ``_JS_UNWIRED_KEY``."""
+    wired = js_value_ref_names(files)
+    names = {
+        s.name
+        for fm in files
+        for s in fm.symbols
+        if s.language in _JS_FAMILY and s.name not in wired
+    }
+    for name in sorted(names):
+        family = [s for s in index.get(name, ()) if s.language in _JS_FAMILY]
+        if all(_js_plain_function(s) for s in family):
+            index[_JS_UNWIRED_KEY + name] = family
+
+
+def _js_plain_function(sym: Symbol) -> bool:
+    """Whether ``sym`` is a function declared on its own, not a method
+    or an object literal's member."""
+    return (
+        sym.kind == "function"
+        and not sym.in_literal
+        and "." not in sym.qualname
+    )
+
+
+def js_value_ref_names(files: list[FileMap]) -> set[str]:
+    """``js_file_value_ref_names`` over every file."""
+    return {
+        name
+        for fm in files
+        for name in js_file_value_ref_names(fm.path, fm.language, fm.refs)
+    }
+
+
+def js_file_value_ref_names(
+    path: str, language: str, refs: list[RawRef] | list[dict]
+) -> set[str]:
+    """The names a non-test JS/TS file uses as values with no local
+    binding of that name in the way: ``{ isDirectory }``, ``obj.f =
+    f``, ``g(f)``. A test's ``vi.mocked(f)`` or ``expect(f)`` hands
+    ``f`` to the test framework, not to the code under test.
+
+    ``refs`` are ``RawRef``s or their cached dicts. The incremental
+    resolve gate reads this too: a file gaining or losing one changes
+    which plain functions member calls in other files can reach.
+    """
+    if language not in _JS_FAMILY or is_test_path(path):
+        return set()
+    return {
+        r["name"] if isinstance(r, dict) else r.name
+        for r in refs
+        if (r.get("bound") if isinstance(r, dict) else r.bound) is None
+    }
 
 
 def _index_rust_trait_reach(index: dict[str, list[Symbol]]) -> None:
@@ -12820,8 +13055,9 @@ def _index_cpp_file_scopes(
 def _index_cpp_source_locals(
     files: list[FileMap], index: dict[str, list[Symbol]]
 ) -> None:
-    """File the C/C++ classes no header defines, and their members,
-    under ``_CPP_SOURCE_LOCAL_KEY``.
+    """File the C/C++ classes no header defines, their members, and
+    the C++ functions with internal linkage in source files, under
+    ``_CPP_SOURCE_LOCAL_KEY``.
 
     C++ names a class only in a translation unit that sees its
     definition, and a class defined in a ``.cc`` file is seen by that
@@ -12829,7 +13065,9 @@ def _index_cpp_source_locals(
     definition in any header is left out, so an out-of-line ``T::f`` in
     ``t.cc`` for a ``T`` in ``t.h`` is not local. Two source files may
     each hold a same-named class, so a member counts only when its own
-    file defines the class.
+    file defines the class. A ``static`` or unnamed-namespace function
+    is its translation unit's own by the language's rule (in a header,
+    every includer gets a copy, so headers are skipped).
     """
     homes: dict[str, set[str]] = {}
     for fm in files:
@@ -12842,12 +13080,19 @@ def _index_cpp_source_locals(
         for sym in fm.symbols:
             if sym.language in _CPP_FAMILY and _cpp_source_local(sym, homes):
                 index[_CPP_SOURCE_LOCAL_KEY + sym.id] = [sym]
+                if sym.kind == "function":
+                    index.setdefault(
+                        _CPP_LOCAL_FUNCTIONS_KEY + sym.name, []
+                    ).append(sym)
 
 
 def _cpp_source_local(sym: Symbol, homes: dict[str, set[str]]) -> bool:
     """Whether ``sym``, in a source file, is a class only source files
-    define, or a member of one its own file defines. ``homes`` maps each
-    C/C++ class qualname to the files defining it."""
+    define, a member of one its own file defines, or a C++ function with
+    internal linkage. ``homes`` maps each C/C++ class qualname to the
+    files defining it."""
+    if sym.kind == "function":
+        return sym.visibility == "private" and sym.language == "cpp"
     if sym.kind in TYPE_KINDS:
         owner = sym.qualname
         if _is_cpp_alias(sym):
@@ -12866,8 +13111,9 @@ def _cpp_source_local(sym: Symbol, homes: dict[str, set[str]]) -> bool:
 def _cpp_source_local_elsewhere(
     call: RawCall, target: Symbol, ctx: _WalkCtx
 ) -> bool:
-    """Whether a C/C++ ``call`` picked a class, or a member of one, that
-    only another source file can name (``_CPP_SOURCE_LOCAL_KEY``)."""
+    """Whether a C/C++ ``call`` picked a class, a member of one, or a
+    function that only another source file can name
+    (``_CPP_SOURCE_LOCAL_KEY``)."""
     return (
         target.path != call.path
         and _site_language(call.path) in _CPP_FAMILY

@@ -281,7 +281,7 @@ def test_stale_all_includes_changelogs(
 def test_stale_skips_release_note_folders(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    notes = tmp_path / "tests" / "Release notes"
+    notes = tmp_path / "help" / "Release notes"
     notes.mkdir(parents=True)
     (notes / "v1.md").write_text("# v1\n\nSee [old](./gone.md).\n")
     assert cli.main(["map", str(tmp_path), "--quiet"]) == 0
@@ -295,7 +295,7 @@ def test_stale_skips_release_note_folders(
         capsys, "docs", "--stale", "--all", "--root", str(tmp_path)
     )
     assert code == 1
-    assert "tests/Release notes/v1.md" in out
+    assert "help/Release notes/v1.md" in out
 
 
 @pytest.mark.parametrize(
@@ -842,3 +842,142 @@ def test_refs_rows_name_two_candidates_and_count_the_rest() -> None:
     assert (
         query._candidates_text(["a", "b", "c", "d"]) == "? (a | b | +2 more)"
     )
+
+
+# --- doc command targets ----------------------------------------------------
+
+
+def test_stale_reads_a_path_as_outline_does(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for spelled in (str(repo / "docs") + "/", "docs//guide.rst", "./docs"):
+        code, out, _ = _run(
+            capsys, "docs", "--stale", spelled, "--root", str(repo)
+        )
+        assert code == 0
+        assert out == "dekko: no stale references in 1 doc\n", spelled
+
+
+def test_stale_on_a_path_with_no_doc_cannot_pass(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, err = _run(
+        capsys, "docs", "--stale", "dcos", "--root", str(repo)
+    )
+    assert (code, out) == (3, "")
+    assert "no indexed doc at or under 'dcos'" in err
+
+    code, out, err = _run(
+        capsys, "docs", "--stale", "/etc", "--root", str(repo)
+    )
+    assert (code, out) == (3, "")
+    assert "'/etc' is outside the repository" in err
+
+
+def test_refs_of_a_path_outside_the_repo_says_so(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, err = _run(
+        capsys, "query", "refs", "/etc/passwd", "--root", str(repo)
+    )
+
+    assert code == 3
+    assert "not an indexed doc (outside the repository at" in err
+    assert "did you mean" not in err
+
+
+def test_docs_find_a_heading_by_its_id_or_emoji_slug(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repo / "NOTES.md").write_text(
+        "# Notes\n\n## New Threads {#new-thread}\n\n## 🚀 Quick Start\n",
+        encoding="utf-8",
+    )
+    (repo / "LINKS.md").write_text(
+        "# Links\n\n[n](NOTES.md#new-thread) [q](NOTES.md#-quick-start)\n",
+        encoding="utf-8",
+    )
+    assert cli.main(["map", str(repo), "--quiet"]) == 0
+
+    for target in ("NOTES.md#new-thread", "NOTES.md#quick-start"):
+        code, out, _ = _run(
+            capsys, "query", "docs", target, "--root", str(repo)
+        )
+        assert code == 0, target
+        assert "LINKS.md:1  Links" in out
+
+
+def test_docs_on_a_docs_folder_lists_links_from_outside_it(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repo / "docs" / "more.md").write_text(
+        "# More\n\nSee the [guide](guide.rst).\n"
+    )
+    (repo / "NOTES.md").write_text("# Notes\n\nRead [more](docs/more.md).\n")
+    assert cli.main(["map", str(repo), "--quiet"]) == 0
+
+    for target in ("docs/", "docs"):
+        code, out, _ = _run(
+            capsys, "query", "docs", target, "--root", str(repo)
+        )
+        assert code == 0, target
+        assert out.startswith(
+            "docs/: 1 section outside it links into its 2 docs\n"
+        )
+        assert "NOTES.md:1  Notes  → docs/more.md" in out
+        assert "docs/more.md:1" not in out
+
+    code, out, _ = _run(
+        capsys, "query", "docs", "docs/", "--json", "--root", str(repo)
+    )
+    assert code == 0
+    assert json.loads(out)["linked_from"] == [
+        {
+            "path": "NOTES.md",
+            "line": 1,
+            "heading": "Notes",
+            "links": ["docs/more.md"],
+        }
+    ]
+
+
+def test_docs_on_a_name_that_is_a_symbol_and_a_folder_keeps_the_symbol(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repo / "src" / "app" / "app.py").write_text(
+        "def docs() -> None:\n    pass\n"
+    )
+    assert cli.main(["map", str(repo), "--quiet"]) == 0
+
+    code, _, err = _run(capsys, "query", "docs", "docs", "--root", str(repo))
+
+    assert code == 0
+    assert "no doc section names 'src/app/app.py::docs'" in err
+    assert "also a folder: docs/ (dekko query docs docs/)" in err
+
+
+def test_docs_on_a_bare_heading_points_at_it(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, err = _run(capsys, "query", "docs", "Layout", "--root", str(repo))
+
+    assert code == 3
+    assert "a doc heading has that text: README.md#layout" in err
+
+
+def test_stale_kind_takes_the_word_a_row_prints() -> None:
+    assert cli._stale_kinds("heading,member") == {"no-heading", "no-member"}
+    assert cli._stale_kinds("anchor") == {"no-heading"}
+
+
+def test_callers_of_a_doc_names_the_doc_commands(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, err = _run(
+        capsys, "query", "callers", "README.md", "--root", str(repo)
+    )
+
+    assert code == 3
+    assert "'README.md' is a doc, not a symbol" in err
+    assert "dekko query refs README.md" in err
+    assert "closest matches" not in err
