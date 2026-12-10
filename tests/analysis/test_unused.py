@@ -1,5 +1,6 @@
 """The unused command: root rules, used-via-container, exit codes."""
 
+import importlib.util
 import json
 import time
 
@@ -1978,6 +1979,10 @@ def test_default_values_are_references(
     assert flagged == {"a.ts::DEAD_TS"}
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("tree_sitter_language_pack") is None,
+    reason="Tier-2 grammar pack not installed (dekko[all])",
+)
 def test_bash_function_run_by_trap_is_used(
     make_mapped_repo: RepoFactory, capsys: pytest.CaptureFixture
 ) -> None:
